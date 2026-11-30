@@ -87,6 +87,11 @@ Surya auto-spawns the inference server on first use, using `vllm` (NVIDIA GPU) o
   brew install llama.cpp     # macOS
   # or grab a release from https://github.com/ggml-org/llama.cpp/releases
   ```
+- **NVIDIA GPU, no server (optional):** the `cuda` backend runs Surya in your process on the `surya-cuda` engine in [`cuda/`](cuda/README.md) (custom decode kernels, CUDA graphs, vision/prefill overlapped with decode). Build it with the CUDA toolkit next to an installed vLLM, then select it with `SURYA_INFERENCE_BACKEND=cuda`:
+  ```shell
+  pip install --no-build-isolation ./cuda
+  SURYA_INFERENCE_BACKEND=cuda surya_ocr DATA_PATH
+  ```
 
 ## Upgrading from Surya v1
 

@@ -95,6 +95,16 @@ class Settings(BaseSettings):
     LLAMA_CPP_SPECIAL: bool = True
     LLAMA_CPP_EXTRA_ARGS: Optional[str] = None
 
+    # cuda: SURYA_INFERENCE_BACKEND=cuda runs the optional surya-cuda engine (./cuda) in-process.
+    # The defaults are the configuration gated on olmOCR-bench (see cuda/README.md); bf16 KV with
+    # fp32 state are the checkpoint's own formats.
+    SURYA_CUDA_SLOTS: int = 64  # pages decoding at once
+    SURYA_CUDA_WEIGHTS: str = "bf16"  # decoder linear weights: bf16 | int8 | fp8 | int4
+    SURYA_CUDA_KV: str = "int8"  # full-attention KV cache: int8 | bf16
+    SURYA_CUDA_STATE: str = "fp16"  # Gated DeltaNet state: fp16 | fp32
+    SURYA_CUDA_OVERLAP: bool = True  # vision + prefill beside decode on split SMs (green contexts)
+    SURYA_CUDA_DECODE_SMS: Optional[int] = None  # decode's SMs while overlapping (None: ~28%)
+
     # mlx (Apple Silicon): SURYA_INFERENCE_BACKEND=mlx spawns `mlx_vlm.server`
     SURYA_MLX_MODEL: Optional[str] = None
     MLX_VLM_EXTRA_ARGS: Optional[str] = None

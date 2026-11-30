@@ -1,0 +1,23 @@
+[build-system]
+requires = ["scikit-build-core>=0.10", "nanobind>=2.4"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "surya-cuda"
+version = "0.1.0"
+description = "Optional in-process CUDA engine for Surya OCR 2.5"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.10"
+# Also needs vLLM at run time (its chunked DeltaNet and FlashAttention-2 kernels; see README.md).
+dependencies = ["torch>=2.8", "transformers>=5.22", "safetensors", "huggingface-hub"]
+
+[project.urls]
+Repository = "https://github.com/datalab-to/surya"
+
+[tool.scikit-build]
+minimum-version = "build-system.requires"
+build-dir = "build/{wheel_tag}"
+cmake.build-type = "Release"
+wheel.packages = ["src/surya_cuda"]
+wheel.py-api = "cp312"
