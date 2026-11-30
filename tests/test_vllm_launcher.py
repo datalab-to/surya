@@ -61,6 +61,28 @@ def test_launcher_mtp_when_head_present(monkeypatch):
     }
 
 
+def test_launcher_cache_defaults(monkeypatch):
+    monkeypatch.setattr(settings, "VLLM_MAMBA_SSM_CACHE_DTYPE", None)
+    monkeypatch.setattr(settings, "VLLM_PREFIX_CACHING", True)
+    cmd = _argv(monkeypatch, has_mtp=False)
+    assert "--enable-prefix-caching" in cmd
+    assert "--no-enable-prefix-caching" not in cmd
+    assert "--mamba-ssm-cache-dtype" not in cmd
+
+
+def test_launcher_state_dtype_and_no_prefix_caching(monkeypatch):
+    monkeypatch.setattr(settings, "VLLM_MAMBA_SSM_CACHE_DTYPE", "float16")
+    monkeypatch.setattr(settings, "VLLM_PREFIX_CACHING", False)
+    cmd = _argv(monkeypatch, has_mtp=False)
+    assert cmd[cmd.index("--mamba-ssm-cache-dtype") + 1] == "float16"
+    assert "--no-enable-prefix-caching" in cmd
+    assert "--enable-prefix-caching" not in cmd
+
+
+def test_gpu_settings_48gb_cards():
+    assert vllm._gpu_settings("a6000") == vllm._gpu_settings("l40s") == (16384, 64)
+
+
 def test_launcher_podman_fallback(monkeypatch):
     cmd = _argv(monkeypatch, has_mtp=False, runtime_bin="/usr/bin/podman")
     assert cmd[0] == "/usr/bin/podman"

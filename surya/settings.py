@@ -85,6 +85,10 @@ class Settings(BaseSettings):
     # None = auto: enable MTP speculation only when the checkpoint ships an MTP head.
     VLLM_ENABLE_MTP: Optional[bool] = None
     VLLM_MTP_TOKENS: int = 2
+    # Gated DeltaNet state dtype (--mamba-ssm-cache-dtype): None keeps the checkpoint's FP32;
+    # "float16" halves the state traffic of every decode step (see README, Performance tips).
+    VLLM_MAMBA_SSM_CACHE_DTYPE: Optional[str] = None
+    VLLM_PREFIX_CACHING: bool = True
     VLLM_EXTRA_ARGS: Optional[str] = None
     DOCKER_HF_CACHE_PATH: str = "~/.cache/huggingface"
 

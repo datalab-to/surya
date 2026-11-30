@@ -41,6 +41,10 @@ GPU_VRAM_GB = {
     "a100": 40,
     "a100-40": 40,
     "l40s": 48,
+    "l40": 48,
+    "a40": 48,
+    "a6000": 48,
+    "6000ada": 48,
     "a10": 24,
     "l4": 24,
     "5090": 32,
@@ -250,12 +254,21 @@ class VllmBackend(Backend):
                 str(max_batched_tokens),
                 "--gpu-memory-utilization",
                 str(settings.VLLM_GPU_MEMORY_UTILIZATION),
-                "--enable-prefix-caching",
+                # Pages are distinct images, so the only shared prefix is the chat template's few
+                # tokens. vllm/vllm-openai:v0.25.1 spells the off switch --no-enable-prefix-caching.
+                "--enable-prefix-caching"
+                if settings.VLLM_PREFIX_CACHING
+                else "--no-enable-prefix-caching",
                 "--mm-processor-kwargs",
                 json.dumps({"min_pixels": 3136, "max_pixels": 6291456}),
                 "--served-model-name",
                 settings.SURYA_MODEL_CHECKPOINT,
             ]
+            if settings.VLLM_MAMBA_SSM_CACHE_DTYPE:
+                # The Gated DeltaNet state of the linear-attention layers (FP32 by default).
+                cmd.extend(
+                    ["--mamba-ssm-cache-dtype", settings.VLLM_MAMBA_SSM_CACHE_DTYPE]
+                )
             if _mtp_enabled():
                 spec_config = json.dumps(
                     {
