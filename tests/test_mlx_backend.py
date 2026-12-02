@@ -96,3 +96,23 @@ def test_attach_external_rejects_model_mismatch_and_missing_id(monkeypatch):
     monkeypatch.setattr(mlx_backend, "probe_model_id", lambda base: None)
     with pytest.raises(SpawnError, match="did not report"):
         mlx_backend.MlxBackend().start()
+
+
+@pytest.mark.parametrize(
+    "installed, warns",
+    [
+        ("5.17.0", False),
+        ("4.57.1", False),
+        ("5.18.0", True),
+        ("5.25.1", True),
+        ("6.0.0.dev0", True),
+    ],
+)
+def test_transformers_version_warning(monkeypatch, installed, warns):
+    import importlib.metadata
+
+    warnings = []
+    monkeypatch.setattr(importlib.metadata, "version", lambda name: installed)
+    monkeypatch.setattr(mlx_backend.logger, "warning", lambda msg: warnings.append(msg))
+    mlx_backend._check_transformers_version()
+    assert bool(warnings) == warns
