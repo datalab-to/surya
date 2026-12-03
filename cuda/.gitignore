@@ -1,0 +1,3 @@
+build/
+src/surya_cuda/_core*.so
+__pycache__/
