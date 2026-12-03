@@ -49,13 +49,15 @@ def _require_mlx_vlm() -> None:
             '  pip install mlx-vlm==0.7.10 "transformers<5.18"\n'
             "or point SURYA_INFERENCE_URL at a running mlx_vlm.server."
         )
-    _check_transformers_version()
 
 
 def _check_transformers_version() -> None:
     """mlx_vlm loads the tokenizer through transformers. From 5.18, transformers replaces Surya's
     character-level tokenizer with Qwen3_5Tokenizer for model_type qwen3_5, so accented characters
-    come back as U+FFFD (huggingface/transformers#50902)."""
+    come back as U+FFFD (huggingface/transformers#50902).
+
+    Called only when spawning: the server runs in this interpreter, so the local version is the one
+    it loads. A reused server (--keep_server) may have started under a different version."""
     try:
         from importlib.metadata import version
 
@@ -70,7 +72,8 @@ def _check_transformers_version() -> None:
     if (major, minor) >= (5, 18):
         logger.warning(
             f"transformers {installed} breaks Surya's tokenizer on the MLX backend (accented characters "
-            'decode as U+FFFD). Install transformers 5.17 or earlier: pip install "transformers<5.18"'
+            'decode as U+FFFD). Install transformers 5.17 or earlier: pip install "transformers<5.18", '
+            "then stop any mlx_vlm.server still running from before the downgrade."
         )
 
 
@@ -129,6 +132,7 @@ class MlxBackend(Backend):
             )
 
         def spawn_fn(port: int) -> SpawnHandle:
+            _check_transformers_version()
             cmd = [
                 sys.executable,
                 "-m",
