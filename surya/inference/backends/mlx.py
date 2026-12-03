@@ -69,6 +69,7 @@ def _check_transformers_version() -> None:
         major, minor = int(parts[0]), int(parts[1])
     except (IndexError, ValueError):
         return
+    # TODO: stop warning from the first release that includes huggingface/transformers#50971.
     if (major, minor) >= (5, 18):
         logger.warning(
             f"transformers {installed} breaks Surya's tokenizer on the MLX backend (accented characters "
