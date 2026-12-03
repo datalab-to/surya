@@ -37,6 +37,7 @@ build = [
 
 [project.urls]
 Repository = "https://github.com/datalab-to/surya"
+Community = "https://www.datalab.to/community?utm_source=pypi-surya-ocr&utm_medium=project-urls"
 
 [project.scripts]
 surya_ocr = "surya.scripts.ocr_text:ocr_text_cli"
