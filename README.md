@@ -175,6 +175,8 @@ The `results.json` file contains a dict keyed by input filename (no extension). 
 - Throughput is governed by the inference backend. With `vllm`, raise `--max-num-seqs` / `--max-num-batched-tokens` (or `SURYA_INFERENCE_PARALLEL` on the client side) to keep more pages in flight. With `llama.cpp`, set `SURYA_INFERENCE_PARALLEL` to match `--parallel` on `llama-server`.
 - DPI can also impact throughput significantly - you can adjust `IMAGE_DPI_HIGHRES` to make the right throughput/accuracy tradeoff for your use case. Try going from 192 to 96 for improved throughput.
 - MTP can also impact latency/throughput. It is turned on automatically only when the checkpoint config declares an MTP head; set `VLLM_ENABLE_MTP=true|false` to override, and `VLLM_MTP_TOKENS` to change the draft length.
+- `VLLM_MAMBA_SSM_CACHE_DTYPE=float16` keeps the Gated DeltaNet state of the 18 linear-attention layers in FP16 instead of FP32, and `VLLM_PREFIX_CACHING=false` turns off prefix caching (pages are distinct images, so it only adds state bookkeeping). Together they gave +14.8% pages/s on olmOCR-bench on one RTX A6000 with the same score; neither is on by default.
+- `VLLM_GPU_TYPE` also accepts the 48 GB cards `a6000`, `a40`, `l40` and `6000ada` (sized like `l40s`).
 
 ### From python
 
