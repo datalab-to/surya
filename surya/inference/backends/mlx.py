@@ -1,6 +1,6 @@
 """MLX backend (Apple Silicon): spawns `mlx_vlm.server`, an OpenAI-compatible server, and talks to it like the other backends.
 
-Install:    pip install mlx-vlm==0.7.10      (Apple Silicon only; the tested version)
+Install:    pip install mlx-vlm==0.7.10 "transformers<5.18"   (Apple Silicon only; the tested versions)
 Weights:    an MLX checkpoint dir or HF repo, set as SURYA_MLX_MODEL. Build one from a Surya checkpoint with
             `python surya/scripts/build_mlx.py` (it also repairs the tokenizer files and the end-token id).
 Select it:  SURYA_INFERENCE_BACKEND=mlx   (auto-detection still picks vllm / llamacpp)
@@ -46,8 +46,35 @@ def _require_mlx_vlm() -> None:
     if importlib.util.find_spec("mlx_vlm") is None:
         raise SpawnError(
             "mlx-vlm is not installed. Install it (Apple Silicon only) with:\n"
-            "  pip install mlx-vlm==0.7.10\n"
+            '  pip install mlx-vlm==0.7.10 "transformers<5.18"\n'
             "or point SURYA_INFERENCE_URL at a running mlx_vlm.server."
+        )
+
+
+def _check_transformers_version() -> None:
+    """mlx_vlm loads the tokenizer through transformers. From 5.18, transformers replaces Surya's
+    character-level tokenizer with Qwen3_5Tokenizer for model_type qwen3_5, so accented characters
+    come back as U+FFFD (huggingface/transformers#50902).
+
+    Called only when spawning: the server runs in this interpreter, so the local version is the one
+    it loads. A reused server (--keep_server) may have started under a different version."""
+    try:
+        from importlib.metadata import version
+
+        installed = version("transformers")
+    except Exception:
+        return
+    parts = installed.split(".")
+    try:
+        major, minor = int(parts[0]), int(parts[1])
+    except (IndexError, ValueError):
+        return
+    # TODO: stop warning from the first release that includes huggingface/transformers#50971.
+    if (major, minor) >= (5, 18):
+        logger.warning(
+            f"transformers {installed} breaks Surya's tokenizer on the MLX backend (accented characters "
+            'decode as U+FFFD). Install transformers 5.17 or earlier: pip install "transformers<5.18", '
+            "then stop any mlx_vlm.server still running from before the downgrade."
         )
 
 
@@ -106,6 +133,7 @@ class MlxBackend(Backend):
             )
 
         def spawn_fn(port: int) -> SpawnHandle:
+            _check_transformers_version()
             cmd = [
                 sys.executable,
                 "-m",

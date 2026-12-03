@@ -1,4 +1,8 @@
-"""vllm backend: spawns the vllm/vllm-openai docker image with MTP=2."""
+"""vllm backend: spawns the vllm/vllm-openai docker image (VLLM_DOCKER_IMAGE).
+
+MTP speculative decoding is on when the checkpoint ships an MTP head (VLLM_ENABLE_MTP=None, the default),
+with VLLM_MTP_TOKENS speculative tokens.
+"""
 
 from __future__ import annotations
 

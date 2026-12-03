@@ -72,6 +72,10 @@ class Settings(BaseSettings):
     BBOX_SCALE: int = 1000
 
     # vllm
+    # Keep this image until a transformers release includes huggingface/transformers#50971.
+    # Images that ship transformers 5.18 or later (e.g. v0.33.0 ships 5.20.2) load Surya's
+    # character-level tokenizer as Qwen3_5Tokenizer, so accented characters decode as U+FFFD.
+    # v0.25.1 ships transformers 5.13.1.
     VLLM_DOCKER_IMAGE: str = "vllm/vllm-openai:v0.25.1"
     # Container runtime used to run VLLM_DOCKER_IMAGE. None = auto: `docker` if it is on
     # PATH, otherwise `podman`. Set to "docker", "podman" or a path to either binary.

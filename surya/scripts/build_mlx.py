@@ -7,7 +7,7 @@ Runs `mlx_vlm convert`, then repairs two things the converter gets wrong for the
   - end token: config.json carries a stale eos_token_id (248044, outside the vocabulary), so generation never stops at
     <|im_end|>. The id is looked up from the tokenizer and written to config.json (top level and text_config).
 
-The original checkpoint is never modified (outputs that overlap it are refused; a non-empty output needs --overwrite). Needs `pip install mlx-vlm` (Apple Silicon only).
+The original checkpoint is never modified (outputs that overlap it are refused; a non-empty output needs --overwrite). Needs `pip install mlx-vlm==0.7.10 "transformers<5.18"` (Apple Silicon only).
 
 Usage:
     python surya/scripts/build_mlx.py --checkpoint datalab-to/surya-ocr-2.5 --out-dir ./mlx-build --q-bits 8

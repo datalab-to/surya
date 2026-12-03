@@ -3786,7 +3786,7 @@ requires-dist = [
     { name = "python-dotenv", specifier = ">=1.0.0,<2" },
     { name = "torch", marker = "extra == 'build'", specifier = ">=2.4.0" },
     { name = "tqdm", specifier = ">=4.66.0,<5" },
-    { name = "transformers", marker = "extra == 'build'", specifier = ">=4.45.0" },
+    { name = "transformers", marker = "extra == 'build'", specifier = ">=4.45.0,<5.18" },
 ]
 provides-extras = ["build"]
 

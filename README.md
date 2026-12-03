@@ -88,6 +88,8 @@ Surya auto-spawns the inference server on first use, using `vllm` (NVIDIA GPU) o
   # or grab a release from https://github.com/ggml-org/llama.cpp/releases
   ```
 
+**Supported versions.** transformers 5.18 and later load Surya's tokenizer incorrectly, so accented characters come back as `�` ([huggingface/transformers#50902](https://github.com/huggingface/transformers/issues/50902)). Surya's default vLLM image (`vllm/vllm-openai:v0.25.1`) is unaffected. If you run your own vLLM, use v0.25.1, or a newer image with `transformers==5.17.0` installed. For the MLX backend, install `transformers<5.18`.
+
 ## Upgrading from Surya v1
 
 If you have v1 code, migrate to `SuryaInferenceManager`:
@@ -309,7 +311,7 @@ export SURYA_INFERENCE_API_KEY=your-api-key   # optional
 ## MLX backend (Apple Silicon)
 
 ```bash
-pip install mlx-vlm==0.7.10   # tested version; experimental backend
+pip install mlx-vlm==0.7.10 "transformers<5.18"   # tested versions; experimental backend
 export SURYA_INFERENCE_BACKEND=mlx
 export SURYA_MLX_MODEL=/path/to/surya-mlx-int8     # or an HF repo with MLX weights
 surya_ocr page.png
@@ -325,7 +327,7 @@ pip install "surya-ocr[build]"
 # llama.cpp (Metal / CPU / CUDA): writes <name>.gguf and <name>-mmproj.gguf
 python -m surya.scripts.build_gguf --checkpoint <repo-or-dir> --out-dir ./gguf-build --name <name> --outtype bf16
 
-# MLX (Apple Silicon), optionally quantized (needs `pip install mlx-vlm==0.7.10`)
+# MLX (Apple Silicon), optionally quantized (needs `pip install mlx-vlm==0.7.10 "transformers<5.18"`)
 python surya/scripts/build_mlx.py --checkpoint <repo-or-dir> --out-dir ./mlx-build --q-bits 8
 ```
 

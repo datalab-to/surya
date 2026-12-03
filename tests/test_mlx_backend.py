@@ -96,3 +96,48 @@ def test_attach_external_rejects_model_mismatch_and_missing_id(monkeypatch):
     monkeypatch.setattr(mlx_backend, "probe_model_id", lambda base: None)
     with pytest.raises(SpawnError, match="did not report"):
         mlx_backend.MlxBackend().start()
+
+
+@pytest.mark.parametrize(
+    "installed, warns",
+    [
+        ("5.17.0", False),
+        ("4.57.1", False),
+        ("5.18.0", True),
+        ("5.25.1", True),
+        ("6.0.0.dev0", True),
+    ],
+)
+def test_transformers_version_warning(monkeypatch, installed, warns):
+    import importlib.metadata
+
+    warnings = []
+    monkeypatch.setattr(importlib.metadata, "version", lambda name: installed)
+    monkeypatch.setattr(mlx_backend.logger, "warning", lambda msg: warnings.append(msg))
+    mlx_backend._check_transformers_version()
+    assert bool(warnings) == warns
+
+
+@pytest.mark.parametrize("spawns", [True, False])
+def test_transformers_version_checked_only_on_spawn(monkeypatch, spawns):
+    calls = []
+    monkeypatch.setattr(settings, "SURYA_INFERENCE_URL", None)
+    monkeypatch.setattr(settings, "SURYA_MLX_MODEL", "/m/surya-mlx-int8")
+    monkeypatch.setattr(mlx_backend, "_require_mlx_vlm", lambda: None)
+    monkeypatch.setattr(
+        mlx_backend, "_check_transformers_version", lambda: calls.append(1)
+    )
+    monkeypatch.setattr(
+        mlx_backend.subprocess, "Popen", lambda cmd, **kw: SimpleNamespace(pid=1)
+    )
+
+    def fake_attach(backend, expected_model_name, spawn_fn, **kw):
+        if spawns:
+            spawn_fn(8123)
+        return SimpleNamespace(
+            base_url="http://x/v1", model_name=expected_model_name, spawned_by_us=spawns
+        )
+
+    monkeypatch.setattr(mlx_backend, "attach_or_spawn", fake_attach)
+    mlx_backend.MlxBackend().start()
+    assert bool(calls) == spawns

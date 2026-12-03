@@ -29,7 +29,9 @@ dependencies = [
 
 [project.optional-dependencies]
 build = [
-    "transformers>=4.45.0",
+    # <5.18: later versions load the checkpoint tokenizer as Qwen3_5Tokenizer (huggingface/transformers#50902).
+    # TODO: allow the first release that includes huggingface/transformers#50971 (also mlx.py's check).
+    "transformers>=4.45.0,<5.18",
     "torch>=2.4.0",
 ]
 
