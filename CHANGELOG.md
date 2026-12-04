@@ -33,6 +33,8 @@ Breaking:
   backend prerequisites).
 - The legacy v1 models and code are removed, including the standalone text-line detector (`surya_detect`,
   `DetectionPredictor`) and the Streamlit app.
+- Container ports bind to `127.0.0.1` by default. To reach the server from another machine, set
+  `SURYA_INFERENCE_HOST=0.0.0.0`.
 
 New:
 
@@ -56,8 +58,7 @@ Changed:
 
 Fixed:
 
-- Container ports bind to `127.0.0.1` by default, and HTML output is sanitized (no `<script>`, `<iframe>`, event
-  handler attributes or `javascript:` links).
+- HTML output is sanitized (no `<script>`, `<iframe>`, event handler attributes or `javascript:` links).
 
 ## 0.23.0 - 2026-10-29
 
