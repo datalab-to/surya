@@ -1,0 +1,58 @@
+# Merging a version bump to master is the release. When pyproject.toml's version has no tag:
+#   1. plan: CHANGELOG.md must have a section for it (its notes become the GitHub release notes);
+#   2. publish: build and upload to PyPI (files already on PyPI are skipped, so a rerun is safe);
+#   3. finish: create the v<version> tag at this commit and the GitHub release.
+# Any other push is a no-op. To retry a failed release, run this workflow on master.
+# Shared steps: https://github.com/datalab-to/.github/tree/main/.github/workflows
+name: Release
+
+on:
+  push:
+    branches: [master]
+    paths: [pyproject.toml, CHANGELOG.md]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    uses: datalab-to/.github/.github/workflows/release-plan.yml@50ef3eee82496e246d53f54c43457c42ff05fc58
+    permissions:
+      contents: read
+
+  publish:
+    needs: plan
+    if: needs.plan.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+
+      - name: Build
+        run: |
+          uv python install 3.11
+          uv build
+
+      - name: Publish to PyPI
+        env:
+          UV_PUBLISH_TOKEN: ${{ secrets.PYPI_TOKEN }}
+        run: uv publish --check-url https://pypi.org/simple/
+
+  finish:
+    needs: [plan, publish]
+    uses: datalab-to/.github/.github/workflows/release-finish.yml@50ef3eee82496e246d53f54c43457c42ff05fc58
+    with:
+      tag: ${{ needs.plan.outputs.tag }}
+      notes: ${{ needs.plan.outputs.notes }}
+    permissions:
+      contents: write
