@@ -633,7 +633,7 @@ footer{padding:18px 24px;border-top:var(--hairline) solid var(--rule);display:fl
  <div class="brand"><img class="mark" src="data:image/png;base64,__LOGO__" alt="Datalab">Datalab<span class="sep">/</span><span class="prod">Surya 2.5</span></div>
  <span class="ver" id="ver"></span><span class="ver" id="mdl" hidden></span>
  <div class="sp"></div>
- <nav><a href="https://github.com/datalab-to/surya" target="_blank" rel="noopener">GitHub</a><a href="https://documentation.datalab.to" target="_blank" rel="noopener">Docs</a><a class="cta" href="https://www.datalab.to/?utm_source=surya-viewer" target="_blank" rel="noopener">Try Chandra on Datalab</a></nav>
+ <nav><a href="https://github.com/datalab-to/surya" target="_blank" rel="noopener">GitHub</a><a href="https://docs.datalab.to" target="_blank" rel="noopener">Docs</a><a class="cta" href="https://www.datalab.to/?utm_source=surya-viewer" target="_blank" rel="noopener">Try Chandra on Datalab</a></nav>
 </div>
 <div class="wrap">
 <aside>
