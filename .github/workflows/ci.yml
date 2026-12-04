@@ -1,30 +1,41 @@
+# CPU tests on GitHub-hosted runners, for every pull request (including forks) and every push
+# to master and dev. A fork's run gets a read-only token and no secrets. Tests that need the
+# vision model skip here; they run in gpu.yml.
 name: Unit tests
 
-on: [push]
+on:
+  pull_request:
+  push:
+    branches: [master, dev]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
 
 jobs:
-  build:
+  test:
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       matrix:
-        os: [t4_gpu, ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
       fail-fast: false
-    env:
-      # T4 can't run bf16 in vllm; size for the 16GB card. (No-op on the
-      # CPU runners, which skip the VLM-backed tests.)
-      VLLM_DTYPE: float16
-      VLLM_GPU_TYPE: t4
-      SURYA_INFERENCE_STARTUP_TIMEOUT: "1200"
     steps:
-      - uses: actions/checkout@v4
-      - name: Install uv
-        uses: astral-sh/setup-uv@v3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          version: latest
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
           enable-cache: true
-      - name: Set up Python 3.11
-        run: uv python install 3.11
-      - name: Install dependencies
-        run: uv sync --frozen --group dev
+
+      - name: Install
+        run: |
+          uv python install 3.11
+          uv sync --frozen --group dev
+
       - name: Run tests
         run: uv run pytest
