@@ -29,7 +29,7 @@ concurrency:
 
 jobs:
   plan:
-    uses: datalab-to/.github/.github/workflows/release-plan.yml@34bb26908a9de889c118a4fb51f72eaef53ce7b9
+    uses: datalab-to/.github/.github/workflows/release-plan.yml@cf5a7294e021b9e17ff611d8fcfe6dd6c8c67365
     permissions:
       contents: read
 
@@ -79,7 +79,7 @@ jobs:
 
   finish:
     needs: [plan, publish]
-    uses: datalab-to/.github/.github/workflows/release-finish.yml@34bb26908a9de889c118a4fb51f72eaef53ce7b9
+    uses: datalab-to/.github/.github/workflows/release-finish.yml@cf5a7294e021b9e17ff611d8fcfe6dd6c8c67365
     with:
       tag: ${{ needs.plan.outputs.tag }}
       notes: ${{ needs.plan.outputs.notes }}
