@@ -1,9 +1,16 @@
-# Merging a version bump to master is the release. When pyproject.toml's version has no tag:
+# Merging a version bump to master is the release. When the version has no tag:
 #   1. plan: CHANGELOG.md must have a section for it (its notes become the GitHub release notes);
-#   2. publish: build and upload to PyPI (files already on PyPI are skipped, so a rerun is safe);
-#   3. finish: create the v<version> tag at this commit and the GitHub release.
-# Any other push is a no-op. To retry a failed release, run this workflow on master.
-# Shared steps: https://github.com/datalab-to/.github/tree/main/.github/workflows
+#   2. build: build the package once and keep the files as an artifact;
+#   3. publish: upload those files to PyPI (files already on PyPI are skipped);
+#   4. finish: create the v<version> tag at this commit and the GitHub release.
+# Any other push is a no-op, and manual runs work only on master.
+#
+# If an upload fails partway, use "Re-run failed jobs" on the same run: it uploads the files
+# that were already built. A new run rebuilds them, and a rebuilt file can differ from the one
+# already on PyPI, which then rejects it.
+#
+# Copied from datalab-to/.github's workflow-templates/release.yml; the plan and finish steps are
+# shared. The version comes from pyproject.toml.
 name: Release
 
 on:
@@ -14,17 +21,19 @@ on:
 
 permissions: {}
 
+# Queue every release; by default a newer pending run would cancel an older one.
 concurrency:
   group: release
   cancel-in-progress: false
+  queue: max
 
 jobs:
   plan:
-    uses: datalab-to/.github/.github/workflows/release-plan.yml@50ef3eee82496e246d53f54c43457c42ff05fc58
+    uses: datalab-to/.github/.github/workflows/release-plan.yml@34bb26908a9de889c118a4fb51f72eaef53ce7b9
     permissions:
       contents: read
 
-  publish:
+  build:
     needs: plan
     if: needs.plan.outputs.release == 'true'
     runs-on: ubuntu-latest
@@ -43,14 +52,34 @@ jobs:
           uv python install 3.11
           uv build
 
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: dist
+          path: dist/
+
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+
       - name: Publish to PyPI
         env:
           UV_PUBLISH_TOKEN: ${{ secrets.PYPI_TOKEN }}
-        run: uv publish --check-url https://pypi.org/simple/
+        run: uv publish --check-url https://pypi.org/simple/ dist/*
 
   finish:
     needs: [plan, publish]
-    uses: datalab-to/.github/.github/workflows/release-finish.yml@50ef3eee82496e246d53f54c43457c42ff05fc58
+    uses: datalab-to/.github/.github/workflows/release-finish.yml@34bb26908a9de889c118a4fb51f72eaef53ce7b9
     with:
       tag: ${{ needs.plan.outputs.tag }}
       notes: ${{ needs.plan.outputs.notes }}
