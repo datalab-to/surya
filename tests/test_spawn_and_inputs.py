@@ -1,6 +1,9 @@
+from importlib.metadata import version
+
 import pypdfium2
 import pytest
 
+import surya
 from surya.inference.backends import spawn
 from surya.inference.prompts import LAYOUT_JSON_SCHEMA
 from surya.input.load import get_name_from_path, load_pdf
@@ -123,9 +126,7 @@ def test_parse_range_str_validation():
 
 
 def test_top_level_package_exports():
-    import surya
-
-    assert surya.__version__ == "0.24.0"
+    assert surya.__version__ == version("surya-ocr")
     assert surya.SuryaInferenceManager is not None
     assert surya.LayoutPredictor is not None
     assert surya.RecognitionPredictor is not None
@@ -148,7 +149,7 @@ def test_cli_skill_and_version_flags(tmp_path):
     runner = CliRunner()
     rv = runner.invoke(ocr_text_cli, ["--version"])
     assert rv.exit_code == 0
-    assert "0.24.0" in rv.output
+    assert surya.__version__ in rv.output
 
     rs = runner.invoke(ocr_text_cli, ["--skill"])
     assert rs.exit_code == 0
@@ -201,7 +202,7 @@ def test_viewer_engine_upload_and_modes():
         "table_rec": TableRecPredictor(fake_mgr),
     }
     engine = ViewerEngine(predictor_supplier=lambda: preds)
-    assert engine.info()["version"] == "0.24.0"
+    assert engine.info()["version"] == surya.__version__
 
     from PIL import ImageDraw
 

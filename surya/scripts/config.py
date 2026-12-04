@@ -60,7 +60,7 @@ class CLILoader:
 
     @staticmethod
     def common_options(fn):
-        fn = click.version_option(version="0.24.0", prog_name="surya-ocr")(fn)
+        fn = click.version_option(version="0.24.1", prog_name="surya-ocr")(fn)
         fn = click.argument("input_path", type=str, required=False, default=None)(fn)
         fn = click.option(
             "--output_dir",
