@@ -1,8 +1,5 @@
 # Changelog
 
-Releases before October 2026 are summarized in one line each. Their full notes are on the
-[GitHub releases page](https://github.com/datalab-to/surya/releases).
-
 ## 0.24.0 - 2026-11-13
 
 Breaking:
