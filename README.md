@@ -87,6 +87,11 @@ Surya auto-spawns the inference server on first use, using `vllm` (NVIDIA GPU) o
   brew install llama.cpp     # macOS
   # or grab a release from https://github.com/ggml-org/llama.cpp/releases
   ```
+- **NVIDIA GPU, no server (optional):** the `cuda` backend runs Surya in your process on the `surya-cuda` engine in [`cuda/`](cuda/README.md) (custom decode kernels, CUDA graphs, vision/prefill overlapped with decode). Build it with the CUDA toolkit next to an installed vLLM, then select it with `SURYA_INFERENCE_BACKEND=cuda`:
+  ```shell
+  pip install --no-build-isolation ./cuda
+  SURYA_INFERENCE_BACKEND=cuda surya_ocr DATA_PATH
+  ```
 
 **Supported versions.** transformers 5.18 and later load Surya's tokenizer incorrectly, so accented characters come back as `�` ([huggingface/transformers#50902](https://github.com/huggingface/transformers/issues/50902)). Surya's default vLLM image (`vllm/vllm-openai:v0.25.1`) is unaffected. If you run your own vLLM, use v0.25.1, or a newer image with `transformers==5.17.0` installed. For the MLX backend, install `transformers<5.18`.
 

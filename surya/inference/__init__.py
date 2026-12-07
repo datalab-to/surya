@@ -65,8 +65,12 @@ def _build_backend(method: str) -> Backend:
         from surya.inference.backends.mlx import MlxBackend
 
         return MlxBackend()
+    if method == "cuda":
+        from surya.inference.backends.cuda import CudaBackend
+
+        return CudaBackend()
     raise ValueError(
-        f"Unknown inference backend {method!r}. Supported: 'vllm', 'llamacpp', 'mlx'."
+        f"Unknown inference backend {method!r}. Supported: 'vllm', 'llamacpp', 'mlx', 'cuda'."
     )
 
 
