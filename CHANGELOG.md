@@ -2,6 +2,10 @@
 
 ## 0.24.2 - 2026-12-07
 
+Fixed:
+
+- Test entry for the changelog check.
+
 ## 0.24.1 - 2026-12-04
 
 Fixed:
