@@ -1,0 +1,84 @@
+# MODEL_CARD.md is the source of this repo's model card on Hugging Face. Run this workflow by hand on
+# master. It compares the live card with MODEL_CARD.md when the live card is available.
+# With "upload" checked, it then uploads MODEL_CARD.md as README.md on the Hub repo's main branch.
+#
+# Set HF_REPO below to the Hub repo, for example datalab-to/surya-ocr-2.5.
+#
+# The upload uses Hugging Face trusted publishing (OIDC), so no token is stored here. It needs a
+# trusted publisher in the Hub repo's Settings > Trusted Publishers: GitHub Actions, this repository,
+# branch master, workflow model-card.yml, not read-only. The token it gets is scoped to that
+# one Hub repo and lasts 60 minutes. https://huggingface.co/docs/hub/trusted-publishers
+name: Model card
+
+on:
+  workflow_dispatch:
+    inputs:
+      upload:
+        description: Upload MODEL_CARD.md to the Hub (otherwise only show the difference)
+        type: boolean
+        default: false
+
+permissions: {}
+
+env:
+  HF_REPO: datalab-to/surya-ocr-2.5
+
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      # Fail rather than skip, so a run on the wrong branch doesn't show as a success.
+      - name: Check the branch
+        if: github.ref != 'refs/heads/master'
+        run: |
+          echo "::error::Run this workflow on the default branch, not ${GITHUB_REF#refs/heads/}."
+          exit 1
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Show the difference from the live card
+        run: |
+          if [ ! -s MODEL_CARD.md ]; then
+            echo "::error file=MODEL_CARD.md::The model card is missing or empty."
+            exit 1
+          fi
+          live_card="$RUNNER_TEMP/live-model-card.md"
+          # A failed fetch (no card yet, rate limit, outage) only skips the comparison.
+          if ! curl -fsSL "https://huggingface.co/$HF_REPO/raw/main/README.md" -o "$live_card"; then
+            echo "::warning::could not fetch the live card; comparison skipped"
+          elif diff -u "$live_card" MODEL_CARD.md; then
+            echo "The live card matches MODEL_CARD.md."
+          elif [ "$?" -ne 1 ]; then
+            exit 1
+          fi
+
+  publish:
+    needs: preview
+    if: inputs.upload
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+
+      # This step can get a write token, so the tool and everything it depends on are frozen:
+      # huggingface_hub is pinned (1.19.0 or later has trusted publishing), and --exclude-newer
+      # ignores any package released after the cutoff. Change both deliberately, together: the
+      # cutoff must be on or after the pinned version's release.
+      - name: Upload MODEL_CARD.md as README.md
+        run: >-
+          HF_OIDC_RESOURCE="$HF_REPO"
+          uvx --exclude-newer 2026-12-10T23:59:59Z --from "huggingface_hub==2.7.0" hf upload "$HF_REPO" MODEL_CARD.md README.md
+          --revision main
+          --commit-message "Model card from $GITHUB_REPOSITORY@${GITHUB_SHA::7}"
