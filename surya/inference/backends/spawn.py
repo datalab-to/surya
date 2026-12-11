@@ -11,6 +11,7 @@ import json
 import os
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 from dataclasses import dataclass
@@ -183,7 +184,100 @@ def _delete_sentinel(backend: str) -> None:
             pass
 
 
+_WIN_PROCESS_TERMINATE = 0x0001
+_WIN_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_WIN_SYNCHRONIZE = 0x00100000
+_WIN_STILL_ACTIVE = 259
+_WIN_ERROR_ACCESS_DENIED = 5
+_WIN_WAIT_TIMEOUT = 0x00000102
+_WIN_STOP_TIMEOUT_MS = 5000
+
+_KERNEL32 = None
+
+
+def _get_kernel32():
+    """Return an isolated kernel32 WinDLL with explicit 64-bit-safe argtypes/restype."""
+    global _KERNEL32
+    if _KERNEL32 is None:
+        import ctypes
+        from ctypes import wintypes
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+        k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        k32.OpenProcess.restype = wintypes.HANDLE
+
+        k32.GetExitCodeProcess.argtypes = [
+            wintypes.HANDLE,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        k32.GetExitCodeProcess.restype = wintypes.BOOL
+
+        k32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+        k32.TerminateProcess.restype = wintypes.BOOL
+
+        k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        k32.WaitForSingleObject.restype = wintypes.DWORD
+
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        k32.CloseHandle.restype = wintypes.BOOL
+
+        _KERNEL32 = k32
+    return _KERNEL32
+
+
+def _win_pid_alive(pid: int) -> bool:
+    """True if Windows process `pid` is still running (avoids os.kill(pid, 0) CTRL_C_EVENT)."""
+    import ctypes
+    from ctypes import wintypes
+
+    k32 = _get_kernel32()
+    handle = k32.OpenProcess(_WIN_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        return ctypes.get_last_error() == _WIN_ERROR_ACCESS_DENIED
+    try:
+        exit_code = wintypes.DWORD()
+        if not k32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+            return False
+        return exit_code.value == _WIN_STILL_ACTIVE
+    finally:
+        k32.CloseHandle(handle)
+
+
+def _win_stop_process(pid: int, name: str) -> None:
+    """Terminate Windows process `pid` and wait for exit without broadcasting CTRL_C_EVENT."""
+    import ctypes
+
+    k32 = _get_kernel32()
+    handle = k32.OpenProcess(_WIN_PROCESS_TERMINATE | _WIN_SYNCHRONIZE, False, pid)
+    if not handle:
+        err = ctypes.get_last_error()
+        if err == _WIN_ERROR_ACCESS_DENIED:
+            logger.warning(f"Failed to stop {name} (pid {pid}): {ctypes.WinError(err)}")
+        return
+    try:
+        if not k32.TerminateProcess(handle, 1):
+            err = ctypes.get_last_error()
+            if _win_pid_alive(pid):
+                logger.warning(
+                    f"Failed to stop {name} (pid {pid}): {ctypes.WinError(err)}"
+                )
+            return
+        wait_res = k32.WaitForSingleObject(handle, _WIN_STOP_TIMEOUT_MS)
+        if wait_res == _WIN_WAIT_TIMEOUT:
+            logger.warning(
+                f"Timed out waiting for {name} (pid {pid}) to exit after TerminateProcess"
+            )
+        else:
+            logger.info(f"Stopped {name} (pid {pid})")
+    finally:
+        k32.CloseHandle(handle)
+
+
 def _stop_process(pid: int, name: str) -> None:
+    if sys.platform == "win32":
+        _win_stop_process(pid, name)
+        return
     try:
         # Graceful first
         os.kill(pid, 15)  # SIGTERM
@@ -237,6 +331,8 @@ def _stop_docker_container(name: str, runtime: str = "docker") -> None:
 def _server_is_alive(handle: "SpawnHandle") -> bool:
     """True if the spawned server process or container is still running."""
     if handle.cleanup_kind == "process" and handle.pid:
+        if sys.platform == "win32":
+            return _win_pid_alive(handle.pid)
         try:
             pid, status = os.waitpid(handle.pid, os.WNOHANG)
             if pid == handle.pid:

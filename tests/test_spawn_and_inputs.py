@@ -1,3 +1,6 @@
+import os
+import subprocess
+import sys
 from importlib.metadata import version
 
 import pypdfium2
@@ -218,3 +221,41 @@ def test_viewer_engine_upload_and_modes():
         assert res["mode_used"] == mode
         assert len(res["blocks"]) == 1
         assert res["timings"]["total_ms"] >= 0
+
+
+def test_windows_spawn_lifecycle_avoids_posix_calls(monkeypatch):
+    stopped = []
+    monkeypatch.setattr(spawn.sys, "platform", "win32")
+    monkeypatch.setattr(spawn, "_win_pid_alive", lambda pid: pid == 12345)
+    monkeypatch.setattr(
+        spawn, "_win_stop_process", lambda pid, name: stopped.append((pid, name))
+    )
+
+    def _forbid(*args, **kwargs):
+        raise AssertionError("POSIX waitpid/kill must not be called on Windows")
+
+    monkeypatch.setattr(os, "kill", _forbid)
+    if hasattr(os, "waitpid"):
+        monkeypatch.setattr(os, "waitpid", _forbid)
+
+    h = spawn.SpawnHandle(pid=12345, cleanup_id="12345", cleanup_kind="process")
+    assert spawn._server_is_alive(h) is True
+    spawn._stop_process(12345, "llamacpp")
+    assert stopped == [(12345, "llamacpp")]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows-only")
+def test_windows_live_child_process_lifecycle():
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    handle = spawn.SpawnHandle(
+        pid=proc.pid, cleanup_id=str(proc.pid), cleanup_kind="process"
+    )
+    try:
+        assert spawn._server_is_alive(handle) is True
+        spawn._stop_process(proc.pid, "test-child")
+        # _stop_process waits for exit via WaitForSingleObject
+        assert proc.poll() is not None
+        assert spawn._server_is_alive(handle) is False
+    finally:
+        if proc.poll() is None:
+            proc.kill()
