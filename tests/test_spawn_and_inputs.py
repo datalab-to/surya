@@ -1,3 +1,5 @@
+import subprocess
+import sys
 from importlib.metadata import version
 
 import pypdfium2
@@ -218,3 +220,18 @@ def test_viewer_engine_upload_and_modes():
         assert res["mode_used"] == mode
         assert len(res["blocks"]) == 1
         assert res["timings"]["total_ms"] >= 0
+
+
+def test_spawn_handle_process_lifecycle():
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    handle = spawn.SpawnHandle(
+        pid=proc.pid, cleanup_id=str(proc.pid), cleanup_kind="process", proc=proc
+    )
+    try:
+        assert spawn._server_is_alive(handle) is True
+        spawn._stop_process(proc.pid, "test", proc=proc)
+        assert proc.poll() is not None
+        assert spawn._server_is_alive(handle) is False
+    finally:
+        if proc.poll() is None:
+            proc.kill()

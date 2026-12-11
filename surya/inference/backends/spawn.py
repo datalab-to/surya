@@ -9,8 +9,10 @@ from __future__ import annotations
 import atexit
 import json
 import os
+import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 from dataclasses import dataclass
@@ -183,7 +185,33 @@ def _delete_sentinel(backend: str) -> None:
             pass
 
 
-def _stop_process(pid: int, name: str) -> None:
+def _stop_process(
+    pid: int, name: str, proc: Optional[subprocess.Popen] = None
+) -> None:
+    if proc is not None:
+        try:
+            if proc.poll() is not None:
+                return
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+                logger.info(f"Stopped {name} (pid {pid})")
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+                logger.warning(f"Force-killed {name} (pid {pid})")
+        except ProcessLookupError:
+            pass
+        except Exception as e:
+            logger.warning(f"Failed to stop {name} (pid {pid}): {e}")
+        return
+    if sys.platform == "win32":
+        try:
+            os.kill(pid, signal.SIGTERM)
+            logger.info(f"Stopped {name} (pid {pid})")
+        except OSError as e:
+            logger.warning(f"Failed to stop {name} (pid {pid}): {e}")
+        return
     try:
         # Graceful first
         os.kill(pid, 15)  # SIGTERM
@@ -236,20 +264,23 @@ def _stop_docker_container(name: str, runtime: str = "docker") -> None:
 
 def _server_is_alive(handle: "SpawnHandle") -> bool:
     """True if the spawned server process or container is still running."""
-    if handle.cleanup_kind == "process" and handle.pid:
-        try:
-            pid, status = os.waitpid(handle.pid, os.WNOHANG)
-            if pid == handle.pid:
+    if handle.cleanup_kind == "process":
+        if handle.proc is not None:
+            return handle.proc.poll() is None
+        if handle.pid and sys.platform != "win32":
+            try:
+                pid, status = os.waitpid(handle.pid, os.WNOHANG)
+                if pid == handle.pid:
+                    return False
+            except ChildProcessError:
+                pass
+            try:
+                os.kill(handle.pid, 0)
+                return True
+            except ProcessLookupError:
                 return False
-        except ChildProcessError:
-            pass
-        try:
-            os.kill(handle.pid, 0)
-            return True
-        except ProcessLookupError:
-            return False
-        except PermissionError:
-            return True
+            except PermissionError:
+                return True
     if handle.cleanup_kind == "docker" and handle.cleanup_id:
         runtime = handle.runtime or "docker"
         try:
@@ -427,8 +458,13 @@ def attach_or_spawn(
                         runtime=spawn_handle.runtime or "docker",
                     )
                 elif spawn_handle.cleanup_kind == "process":
-                    if spawn_handle.pid:
-                        _stop_process(spawn_handle.pid, backend)
+                    pid = (
+                        spawn_handle.proc.pid
+                        if spawn_handle.proc is not None
+                        else spawn_handle.pid
+                    )
+                    if pid:
+                        _stop_process(pid, backend, proc=spawn_handle.proc)
             finally:
                 _delete_sentinel(backend)
 
@@ -490,3 +526,4 @@ class SpawnHandle:
     cleanup_id: str  # container name for docker, str(pid) for process
     cleanup_kind: str  # "docker" | "process"
     runtime: Optional[str] = None  # "docker" | "podman" when cleanup_kind == "docker"
+    proc: Optional[subprocess.Popen] = None

@@ -237,7 +237,10 @@ class LlamaCppBackend(Backend):
                     start_new_session=True,
                 )
             return SpawnHandle(
-                pid=proc.pid, cleanup_id=str(proc.pid), cleanup_kind="process"
+                pid=proc.pid,
+                cleanup_id=str(proc.pid),
+                cleanup_kind="process",
+                proc=proc,
             )
 
         spawned = attach_or_spawn(
