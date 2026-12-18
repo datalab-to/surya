@@ -21,7 +21,7 @@ import uuid
 
 from bs4 import BeautifulSoup
 import click
-from PIL import Image
+from PIL import Image, ImageOps
 import pypdfium2
 
 from surya.common.util import expand_bbox
@@ -223,6 +223,7 @@ class ViewerEngine:
         with Image.open(filepath) as im:
             if getattr(im, "n_frames", 1) > 1 and page_idx < im.n_frames:
                 im.seek(page_idx)
+            ImageOps.exif_transpose(im, in_place=True)
             hi_img = im.convert("RGB")
         lo_img = hi_img.copy()
         return lo_img, hi_img
