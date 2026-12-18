@@ -124,6 +124,37 @@ def test_full_page_merged_cells_become_colspan_rowspan():
     assert blocks and "rowspan" in blocks[0].html and "data-kind" not in blocks[0].html
 
 
+def test_merged_cells_keep_declared_span():
+    # B spans two rows; the ghost under it in row 3 belongs to Total, and the ghost
+    # right of A in row 2 belongs to B.
+    from bs4 import BeautifulSoup
+
+    from surya.inference.parsers import clean_block_html
+
+    cases = [
+        (
+            '<table><tr><td>a<td data-rs="2" data-kind="parent">B<tr><td>c<td data-kind="ghost">'
+            '<tr><td data-cs="2" data-kind="parent">Total<td data-kind="ghost"></table>',
+            [[("a", 1, 1), ("B", 1, 2)], [("c", 1, 1)], [("Total", 2, 1)]],
+        ),
+        (
+            '<table><tr><td>x<td data-rs="2" data-kind="parent">B<tr><td data-rs="2" data-kind="parent">A'
+            '<td data-kind="ghost"><tr><td data-kind="ghost"><td>y</table>',
+            [[("x", 1, 1), ("B", 1, 2)], [("A", 1, 2)], [("y", 1, 1)]],
+        ),
+    ]
+    for html, expected in cases:
+        soup = BeautifulSoup(clean_block_html(html), "html.parser")
+        rows = [
+            [
+                (c.get_text(), int(c.get("colspan", 1)), int(c.get("rowspan", 1)))
+                for c in tr.find_all("td")
+            ]
+            for tr in soup.find_all("tr")
+        ]
+        assert rows == expected
+
+
 def test_truncation_heuristic_cases():
     from surya.inference.parsers import html_looks_truncated
 
