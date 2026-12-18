@@ -4,6 +4,14 @@
 from bs4 import BeautifulSoup
 
 
+def _declared_span(cell, attr: str):
+    """A parent's data-cs / data-rs as an int of at least 1, or None when missing or invalid."""
+    try:
+        return max(1, int(cell.get(attr)))
+    except (TypeError, ValueError):
+        return None
+
+
 def convert_merged_cells(html: str) -> str:
     """
     Turn parent/ghost merged cells into real table HTML with colspan/rowspan attributes.
@@ -57,11 +65,22 @@ def convert_merged_cells(html: str) -> str:
                     processed[r_idx][c_idx] = True
                     continue
 
+                # The parent's data-cs / data-rs cap the ghost count: ghosts past them
+                # belong to another merged cell. Without either, take every ghost.
+                max_cs = _declared_span(cell, "data-cs")
+                max_rs = _declared_span(cell, "data-rs")
+                if max_cs is None and max_rs is None:
+                    max_cs, max_rs = max_cols, num_rows
+
                 # This is a parent cell - count its ghost cells
                 # First count horizontal ghosts (colspan)
                 colspan = 1
                 c = c_idx + 1
-                while c < max_cols and grid[r_idx][c] is not None:
+                while (
+                    c < max_cols
+                    and colspan < (max_cs or 1)
+                    and grid[r_idx][c] is not None
+                ):
                     if grid[r_idx][c].get("data-kind") == "ghost":
                         colspan += 1
                         c += 1
@@ -72,7 +91,7 @@ def convert_merged_cells(html: str) -> str:
                 # All cells in the rectangular region must be ghosts
                 rowspan = 1
                 r = r_idx + 1
-                while r < num_rows:
+                while r < num_rows and rowspan < (max_rs or 1):
                     all_ghosts = True
                     for dc in range(colspan):
                         if c_idx + dc >= max_cols or grid[r][c_idx + dc] is None:
