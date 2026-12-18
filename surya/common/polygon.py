@@ -13,6 +13,8 @@ class PolygonBox(BaseModel):
     @field_validator("polygon", mode="before")
     @classmethod
     def convert_bbox_to_polygon(cls, value):
+        if isinstance(value, np.ndarray) and value.shape == (4,):
+            value = value.tolist()
         if isinstance(value, (list, tuple)) and len(value) == 4:
             if all(isinstance(x, numbers.Number) for x in value):
                 value = [float(v) for v in value]
