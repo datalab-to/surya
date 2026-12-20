@@ -155,3 +155,31 @@ def test_omitted_tr_closers_with_explicit_cell_closers():
 
     out = clean_block_html("<table><tr><td>a</td><tr><td>b</td></table>")
     assert out.lower().count("<tr") == 2 and out.lower().count("</tr>") == 2
+
+
+def test_sanitize_ocr_html_preserves_text_and_safe_attribute_values():
+    from surya.inference.parsers import sanitize_ocr_html
+
+    prose = "<p>Set on_error=ignore and one=2 or href=javascript:void(0)</p>"
+    assert sanitize_ocr_html(prose) == prose
+
+    code = "<pre><code>btn(on_click=cb, on_change=fn)</code></pre>"
+    assert sanitize_ocr_html(code) == code
+
+    safe_attrs = '<a title="set on_click=1" href=https://example.com/a/b>ok</a>'
+    assert sanitize_ocr_html(safe_attrs) == safe_attrs
+
+
+def test_sanitize_ocr_html_strips_dangerous_tags_and_attributes():
+    from surya.inference.parsers import sanitize_ocr_html
+
+    assert sanitize_ocr_html("<img/onerror=alert(1)>") == "<img>"
+    assert sanitize_ocr_html("<img/onerror=alert(1)/>") == "<img/>"
+    assert (
+        sanitize_ocr_html('<a href="https://example.com" onclick="evil()">x</a>')
+        == '<a href="https://example.com">x</a>'
+    )
+    assert sanitize_ocr_html('<a href="&#106;avascript:alert(1)">x</a>') == "<a>x</a>"
+    assert sanitize_ocr_html('<a href="java&#x09;script:alert(1)">x</a>') == "<a>x</a>"
+    assert sanitize_ocr_html('<a href="data:text/html,<b>hi</b>">x</a>') == "<a>x</a>"
+    assert sanitize_ocr_html("<scr<script>x</script>ipt>alert(1)</script>") == ""
