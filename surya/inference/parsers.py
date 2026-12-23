@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html as html_lib
 import json
 import re
 from dataclasses import dataclass
@@ -89,25 +90,53 @@ _DANGEROUS_TAG_SINGLE_RE = re.compile(
     r"</?(?:script|iframe|object|embed|style|link|meta|base|applet)\b[^<>]*>",
     re.I,
 )
-_EVENT_HANDLER_ATTR_RE = re.compile(
-    r"""\s+on[a-z0-9_]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+)""",
-    re.I,
+_OPEN_TAG_RE = re.compile(
+    r"""<([a-zA-Z][a-zA-Z0-9:-]*)((?:[^<>"']|"[^"]*"|'[^']*')*?)(/?)>""",
+    re.DOTALL,
 )
-_JS_URL_ATTR_RE = re.compile(
-    r"""\s+(?:href|src|action|formaction|xlink:href)\s*=\s*(?:"\s*(?:javascript|vbscript|data\s*:\s*text/html)[^"]*"|'\s*(?:javascript|vbscript|data\s*:\s*text/html)[^']*'|(?:\s*(?:javascript|vbscript|data\s*:\s*text/html)[^\s"'=<>`]*))""",
-    re.I,
+_TAG_ATTR_RE = re.compile(
+    r"""([\s/]+)([a-zA-Z_:][-a-zA-Z0-9_:.]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?""",
+    re.DOTALL,
 )
+_EVENT_HANDLER_NAME_RE = re.compile(r"on[a-z0-9_]+", re.I)
+_URL_ATTRS = frozenset({"href", "src", "action", "formaction", "xlink:href"})
+_DANGEROUS_URL_RE = re.compile(r"^(?:javascript|vbscript|data:text/html)", re.I)
+
+
+def _strip_dangerous_attr(match: re.Match) -> str:
+    val = next((g for g in match.group(3, 4, 5) if g is not None), None)
+    if val is None:
+        return match.group(0)
+    name = match.group(2).lower()
+    if _EVENT_HANDLER_NAME_RE.fullmatch(name):
+        return ""
+    if name in _URL_ATTRS:
+        normalized = re.sub(r"[\x00-\x20]+", "", html_lib.unescape(val))
+        if _DANGEROUS_URL_RE.match(normalized):
+            return ""
+    return match.group(0)
+
+
+def _sanitize_open_tag(match: re.Match) -> str:
+    tag_name, attrs, selfclose = match.group(1), match.group(2), match.group(3)
+    if not attrs:
+        return match.group(0)
+    sanitized_attrs = _TAG_ATTR_RE.sub(_strip_dangerous_attr, attrs)
+    return f"<{tag_name}{sanitized_attrs}{selfclose}>"
 
 
 def sanitize_ocr_html(html: str) -> str:
     """Strip executable tags, inline event handlers, and javascript:/data:text/html URLs from model HTML."""
     if not html:
         return html
-    cleaned = _DANGEROUS_TAG_BLOCK_RE.sub("", html)
-    cleaned = _DANGEROUS_TAG_SINGLE_RE.sub("", cleaned)
-    cleaned = _EVENT_HANDLER_ATTR_RE.sub("", cleaned)
-    cleaned = _JS_URL_ATTR_RE.sub("", cleaned)
-    return cleaned
+    cleaned = html
+    for pattern in (_DANGEROUS_TAG_BLOCK_RE, _DANGEROUS_TAG_SINGLE_RE):
+        while True:
+            updated = pattern.sub("", cleaned)
+            if updated == cleaned:
+                break
+            cleaned = updated
+    return _OPEN_TAG_RE.sub(_sanitize_open_tag, cleaned)
 
 
 def _has_unclosed_cells(html: str) -> bool:
