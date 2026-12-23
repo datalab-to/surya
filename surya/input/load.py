@@ -4,7 +4,7 @@ import os
 
 import filetype
 import PIL
-from PIL import Image
+from PIL import Image, ImageOps
 
 from surya.input.processing import open_pdf, get_page_images
 from surya.logging import get_logger
@@ -86,6 +86,7 @@ def load_pdf(pdf_path, page_range: List[int] | None = None, dpi=settings.IMAGE_D
 
 def load_image(image_path):
     with Image.open(image_path) as img:
+        ImageOps.exif_transpose(img, in_place=True)
         image = img.convert("RGB")
     name = get_name_from_path(image_path)
     return [image], [name]

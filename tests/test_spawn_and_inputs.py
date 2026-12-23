@@ -15,6 +15,29 @@ def test_get_name_from_path_preserves_dots():
     assert get_name_from_path("simple.png") == "simple"
 
 
+def test_exif_orientation_in_cli_and_viewer(tmp_path):
+    from PIL import Image
+    from surya.input.load import load_from_file
+    from surya.scripts.viewer import ViewerEngine
+
+    path = tmp_path / "scan.jpg"
+    image = Image.new("RGB", (48, 24), "white")
+    image.paste("black", (0, 0, 24, 24))
+    exif = Image.Exif()
+    exif[274] = 6  # Rotate 90 degrees clockwise for display.
+    image.save(path, exif=exif)
+
+    images, names = load_from_file(str(path))
+    assert names == ["scan"]
+    viewer = ViewerEngine()
+    low, high = viewer._render_page_images(str(path), ".jpg", 0, 150)
+    for page in (images[0], low, high):
+        assert page.size == (24, 48)
+        assert page.getpixel((12, 8))[0] < 10
+        assert page.getpixel((12, 40))[0] > 245
+        assert page.getexif().get(274, 1) == 1
+
+
 def test_load_pdf_empty_page_range(tmp_path):
     pdf_path = tmp_path / "doc.v1.pdf"
     pdf = pypdfium2.PdfDocument.new()
