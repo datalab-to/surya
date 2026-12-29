@@ -28,6 +28,20 @@ def test_div_format_unchanged():
     )
 
 
+def test_full_page_keeps_escaped_text_around_inline_tags():
+    from bs4 import BeautifulSoup
+
+    body = "List&lt;Item&gt; &amp; <b>Map&lt;Key&gt;</b> &lt;end&gt;"
+    for page in (
+        f'<div data-bbox="10 20 500 80" data-label="Text">{body}</div>',
+        f"<|Text|><|10|><|20|><|500|><|80|>{body}",
+    ):
+        (block,) = parse_full_page_html(page)
+        soup = BeautifulSoup(block.html, "html.parser")
+        assert soup.get_text() == "List<Item> & Map<Key> <end>"
+        assert soup.b.get_text() == "Map<Key>"
+
+
 def test_two_compact_blocks_and_terminal_text():
     text = "<|Section-Header|><|10|><|20|><|500|><|60|><h2>Intro</h2><|Text|><|10|><|70|><|900|><|300|><p>Body text"
     blocks = parse_full_page_html(text)
