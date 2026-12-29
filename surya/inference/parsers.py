@@ -6,6 +6,7 @@ import json
 import re
 from dataclasses import dataclass
 from typing import List, Tuple
+from uuid import uuid4
 
 
 from surya.logging import get_logger
@@ -124,9 +125,7 @@ def clean_block_html(html: str) -> str:
         from surya.inference.compact import decode as _decode_compact
 
         cleaned = _decode_compact(cleaned)
-    if (
-        "data-kind" in cleaned
-    ):  # merged cells as parent/ghost (Surya 2.5): convert to colspan / rowspan
+    if "<table" in cleaned.lower():
         from surya.inference.merged_cells import convert_merged_cells
 
         cleaned = convert_merged_cells(cleaned)
@@ -188,9 +187,8 @@ def parse_full_page_html(text: str) -> List[ParsedFullPageBlock]:
         from surya.inference.compact import decode as _decode_compact
 
         cleaned = _decode_compact(cleaned)
-    if (
-        "data-kind" in cleaned
-    ):  # merged cells as parent/ghost (Surya 2.5): convert to colspan / rowspan
+    truncated = raw_partial_header or html_looks_truncated(cleaned)
+    if "<table" in cleaned.lower():
         from surya.inference.merged_cells import convert_merged_cells
 
         cleaned = convert_merged_cells(cleaned)
@@ -198,7 +196,19 @@ def parse_full_page_html(text: str) -> List[ParsedFullPageBlock]:
         return []
     # The model outputs a sequence of top-level divs (no surrounding root).
     # BeautifulSoup parses fine without one.
-    soup = BeautifulSoup(cleaned, "html.parser")
+    # Preserve case-sensitive SVG attributes and literal math operators while
+    # parsing the surrounding divs. Restore before applying the sanitizer.
+    foreign = []
+    marker = uuid4().hex
+
+    def protect(match):
+        foreign.append(match[0])
+        return f"{marker}{len(foreign) - 1}_"
+
+    protected = re.sub(
+        r"<(math|svg)\b[^>]*>.*?</\1\s*>", protect, cleaned, flags=re.I | re.S
+    )
+    soup = BeautifulSoup(protected, "html.parser")
     divs = soup.find_all("div", recursive=False)
     out: List[ParsedFullPageBlock] = []
     for div in divs:
@@ -218,7 +228,10 @@ def parse_full_page_html(text: str) -> List[ParsedFullPageBlock]:
             del tag["data-bbox"]
         for tag in div.find_all(attrs={"data-label": True}):
             del tag["data-label"]
-        inner = sanitize_ocr_html("".join(str(c) for c in div.contents).strip())
+        inner = "".join(str(c) for c in div.contents).strip()
+        if foreign:
+            inner = re.sub(marker + r"(\d+)_", lambda m: foreign[int(m[1])], inner)
+        inner = sanitize_ocr_html(inner)
         out.append(
             ParsedFullPageBlock(
                 label=str(label),
@@ -226,9 +239,7 @@ def parse_full_page_html(text: str) -> List[ParsedFullPageBlock]:
                 html=inner,
             )
         )
-    if out and (
-        raw_partial_header or html_looks_truncated(cleaned)
-    ):  # BeautifulSoup balances tags, so judge the text we were given
+    if out and truncated:
         out[-1].truncated = True
     return out
 

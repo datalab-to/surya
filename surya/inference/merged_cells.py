@@ -1,308 +1,305 @@
-"""Merged table cells: Surya 2.5 writes a merged cell as a `data-kind="parent"` cell followed by
-`data-kind="ghost"` cells with `data-cs` / `data-rs`; this turns them into HTML5-valid
-`colspan` / `rowspan` attributes."""
+"""Resolve parent and ghost table cells into bounded HTML spans."""
+
+import re
+from bisect import bisect_left
+from collections import defaultdict
+from heapq import heappop, heappush
 
 from bs4 import BeautifulSoup, Tag
 
-# Fallback extra columns Pass 2 may absorb horizontally when every row in a table is
-# ghost-dominated (no normal data rows to establish a nominal table width).
-PASS2_FALLBACK_EXTRA_COLS = 8
-_GHOST_MEDIA_TAGS = ("img", "input", "math", "svg")
-_GHOST_ATTRS = ("data-cs", "data-rs", "data-kind")
+_MARKERS = ("data-cs", "data-rs", "data-kind")
+_EXTRA = 8
 
 
-def _own_rows(table: Tag) -> list[Tag]:
-    """Return only `<tr>` elements belonging directly to `table` (isolating nested tables)."""
-    return [tr for tr in table.find_all("tr") if tr.find_parent("table") is table]
+def _row_groups(table):
+    run = []
+    for child in table.children:
+        if not isinstance(child, Tag):
+            continue
+        if child.name == "tr":
+            run.append(child)
+            continue
+        if run:
+            yield run
+            run = []
+        if child.name in ("thead", "tbody", "tfoot"):
+            yield child.find_all("tr", recursive=False)
+    if run:
+        yield run
 
 
-def _direct_cells(tr: Tag) -> list[Tag]:
-    return list(tr.find_all(["td", "th"], recursive=False))
-
-
-def _parse_span_attr(raw: object) -> int | None:
-    """Parse an integer span attribute, clamping values <= 1 to 1.
-
-    Returns `None` for missing, empty, or non-integer values.
-    """
-    if raw is None or isinstance(raw, (list, tuple)):
+def _parse_span_attr(raw):
+    if raw is None:
         return None
-    trimmed = str(raw).strip()
-    if not trimmed or "_" in trimmed:
+    raw = raw.strip()
+    digits = raw.removeprefix("-")
+    if not digits.isascii() or not digits.isdigit():
         return None
-    try:
-        return max(1, int(trimmed))
-    except ValueError:
-        return None
+    if raw.startswith("-"):
+        return 1
+    digits = digits.lstrip("0") or "0"
+    return 65534 if len(digits) > 5 else min(int(digits), 65534)
 
 
-def _declared_span(cell: Tag, attr: str, inferred: int) -> int:
-    """Resolve declared `data-cs` or `data-rs` bound on a parent cell.
-
-    If the parent declares at least one of `data-cs`/`data-rs`, an omitted sibling axis
-    defaults to `1` so a single-axis parent does not claim ghosts on the other axis.
-    If neither attribute is present, or if `attr` is malformed, falls back to `inferred`.
-    """
-    has_any = cell.get("data-cs") is not None or cell.get("data-rs") is not None
-    raw = cell.get(attr)
-    if raw is not None:
-        parsed = _parse_span_attr(raw)
-        return parsed if parsed is not None else inferred
-    return 1 if has_any else inferred
+def _declared(cell, key, inferred):
+    if key not in cell.attrs and ("data-cs" in cell.attrs or "data-rs" in cell.attrs):
+        return 1
+    n = _parse_span_attr(cell.get(key))
+    return inferred if n is None else max(1, n)
 
 
-def _has_visible_content(cell: Tag) -> bool:
-    if cell.get_text(strip=True):
-        return True
-    return cell.find(_GHOST_MEDIA_TAGS) is not None
-
-
-def _is_empty_ghost(cell: Tag | None) -> bool:
-    return (
-        cell is not None
-        and cell.get("data-kind") == "ghost"
-        and not _has_visible_content(cell)
+def _is_empty_ghost(cell):
+    return cell.get("data-kind") == "ghost" and (
+        not cell.contents
+        or (
+            not cell.get_text(strip=True)
+            and not cell.find(["img", "input", "math", "svg", "table"])
+        )
     )
 
 
-def _strip_ghost_attrs(cell: Tag) -> None:
-    for key in _GHOST_ATTRS:
-        cell.attrs.pop(key, None)
+def _set_spans(cell, width, height):
+    for key, n in (("colspan", width), ("rowspan", height)):
+        if n == 1:
+            cell.attrs.pop(key, None)
+        else:
+            cell[key] = str(n)
 
 
-def _parse_html5_colspan(raw: object) -> int:
-    parsed = _parse_span_attr(raw)
-    return parsed if parsed is not None else 1
+class _Occupancy:
+    """Sweep merged intervals using their sorted endpoints.
 
-
-def _parse_html5_rowspan(raw: object, max_rs: int) -> int:
-    if raw is None or isinstance(raw, (list, tuple)):
-        return 1
-    trimmed = str(raw).strip()
-    if not trimmed or "_" in trimmed:
-        return 1
-    try:
-        val = int(trimmed)
-    except ValueError:
-        return 1
-    if val == 0:
-        return max(1, max_rs)
-    return max(1, val)
-
-
-def _clamp_html5_occupancy(rows: list[Tag]) -> None:
-    """Enforce WHATWG HTML5 2D slot-occupancy validity over a table's own rows.
-
-    Tracks per-row `[start, end)` column intervals occupied by cells from earlier rows with
-    `rowspan > 1`, clamps out-of-bounds `rowspan` to `num_rows - r_idx`, and shrinks any
-    `colspan`/`rowspan` that would overlap an already-occupied slot.
+    Adding or expiring a disjoint rectangle toggles its two endpoints.
+    Shared endpoints cancel, so even a long contiguous run costs one skip.
+    Lazy heap deletion and one expiration per span keep total work O(N log N).
     """
-    num_rows = len(rows)
-    occupied: list[list[tuple[int, int]]] = [[] for _ in range(num_rows)]
 
-    for r_idx, tr in enumerate(rows):
-        col = 0
-        max_rs = num_rows - r_idx
-        for cell in _direct_cells(tr):
-            while True:
-                hit = next((e for s, e in occupied[r_idx] if s <= col < e), None)
-                if hit is None:
-                    break
-                col = hit
+    def __init__(self):
+        self.edges = set()
+        self.heap = []
+        self.events = defaultdict(list)
+        self.passed = []
 
-            cs = _parse_html5_colspan(cell.get("colspan"))
-            rs = _parse_html5_rowspan(cell.get("rowspan"), max_rs)
+    def _toggle(self, x):
+        if x in self.edges:
+            self.edges.remove(x)
+        else:
+            self.edges.add(x)
+            heappush(self.heap, x)
 
-            next_occ = min((s for s, _ in occupied[r_idx] if s > col), default=None)
-            clamped_cs = max(1, min(cs, next_occ - col)) if next_occ is not None else cs
+    def begin(self, r):
+        self.col = 0
+        for x in self.passed:
+            if x in self.edges:
+                heappush(self.heap, x)
+        self.passed.clear()
+        for x in self.events.pop(r, ()):
+            self._toggle(x)
 
-            safe_rs = max(1, min(rs, max_rs))
-            row_end = col + clamped_cs
-            for dr in range(1, safe_rs):
-                if any(s < row_end and col < e for s, e in occupied[r_idx + dr]):
-                    safe_rs = dr
-                    break
+    def _next(self):
+        while self.heap and self.heap[0] not in self.edges:
+            heappop(self.heap)
+        return self.heap[0] if self.heap else None
 
-            if clamped_cs != cs:
-                if clamped_cs > 1:
-                    cell["colspan"] = str(clamped_cs)
-                else:
-                    cell.attrs.pop("colspan", None)
-            if safe_rs != rs:
-                if safe_rs > 1:
-                    cell["rowspan"] = str(safe_rs)
-                else:
-                    cell.attrs.pop("rowspan", None)
+    def _pass_edge(self):
+        x = heappop(self.heap)
+        while self.heap and self.heap[0] == x:
+            heappop(self.heap)
+        self.passed.append(x)
+        return x
 
-            for dr in range(1, safe_rs):
-                occupied[r_idx + dr].append((col, row_end))
-            col = row_end
+    def place(self, r, width, height):
+        if self._next() == self.col:
+            self._pass_edge()
+            self._next()  # Discard cancelled endpoints inside the interval.
+            self.col = self._pass_edge()
+        start = self.col
+        stop = self._next()
+        self.col = start + width if stop is None else min(start + width, stop)
+        if height > 1:
+            self.events[r + 1].extend((start, self.col))
+            self.events[r + height].extend((start, self.col))
+        return start, self.col - start
 
 
-def _convert_table(table: Tag) -> None:
-    """Convert one `<table>` in place using bounded 2D ghost-cell resolution and an HTML5 clamp."""
-    rows = _own_rows(table)
-    if not rows:
-        return
-
-    num_rows = len(rows)
-    grid_rows = [_direct_cells(tr) for tr in rows]
-    max_cols = max((len(r) for r in grid_rows), default=0)
-    if max_cols == 0:
-        return
-
-    grid: list[list[Tag | None]] = [
-        [grid_rows[r][c] if c < len(grid_rows[r]) else None for c in range(max_cols)]
-        for r in range(num_rows)
-    ]
-
-    # Pre-pass: reserve contiguous right ghosts (`owned_h`) up to `declared_data_cs - 1`.
-    owned_h = [[False] * max_cols for _ in range(num_rows)]
-    for r_idx in range(num_rows):
-        for c_idx in range(max_cols):
-            parent = grid[r_idx][c_idx]
-            if parent is None or parent.get("data-kind") != "parent":
-                continue
-            limit = _declared_span(parent, "data-cs", max_cols) - 1
-            c = c_idx + 1
-            while c < max_cols and limit > 0 and _is_empty_ghost(grid[r_idx][c]):
-                owned_h[r_idx][c] = True
-                c += 1
-                limit -= 1
-
-    # Pass 1: bounded declared claim (`min(geom, declared)`) with `not processed` on both axes.
-    processed = [[False] * max_cols for _ in range(num_rows)]
-    parents: list[tuple[int, int, int, int]] = []
-
-    for r_idx in range(num_rows):
-        for c_idx in range(max_cols):
-            cell = grid[r_idx][c_idx]
-            if cell is None or processed[r_idx][c_idx]:
-                continue
-
-            if cell.get("data-kind") != "parent":
-                if not _is_empty_ghost(cell):
-                    processed[r_idx][c_idx] = True
-                continue
-
-            geom_cs = 1
-            c = c_idx + 1
-            while (
-                c < max_cols
-                and not processed[r_idx][c]
-                and _is_empty_ghost(grid[r_idx][c])
+def _layout(grid, *, provisional=False):
+    slots = _Occupancy()
+    offsets = []
+    for r, row in enumerate(grid):
+        slots.begin(r)
+        columns = []
+        remaining = len(grid) - r
+        for cell in row:
+            width = height = 1
+            if cell.attrs and not (
+                provisional and cell.get("data-kind") in ("parent", "ghost")
             ):
-                geom_cs += 1
-                c += 1
-            colspan = min(geom_cs, _declared_span(cell, "data-cs", geom_cs))
-
-            max_rs = _declared_span(cell, "data-rs", num_rows)
-            rowspan = 1
-            r = r_idx + 1
-            while (
-                r < num_rows
-                and rowspan < max_rs
-                and all(
-                    c_idx + dc < max_cols
-                    and not owned_h[r][c_idx + dc]
-                    and not processed[r][c_idx + dc]
-                    and _is_empty_ghost(grid[r][c_idx + dc])
-                    for dc in range(colspan)
+                width = min(_parse_span_attr(cell.get("colspan")) or 1, 1000)
+                height = _parse_span_attr(cell.get("rowspan"))
+                height = min(
+                    remaining if height == 0 else height or 1, remaining, 65534
                 )
-            ):
-                rowspan += 1
-                r += 1
+            x, width = slots.place(r, width, height)
+            if provisional:
+                columns.append(x)
+            elif cell.attrs:
+                _set_spans(cell, width, height)
+        if provisional:
+            offsets.append(columns)
+    return offsets
 
-            parents.append((r_idx, c_idx, colspan, rowspan))
-            for dr in range(rowspan):
-                for dc in range(colspan):
-                    if r_idx + dr < num_rows and c_idx + dc < max_cols:
-                        processed[r_idx + dr][c_idx + dc] = True
 
-    # Pass 2: bounded unclaimed-ghost absorption for under-declared long spans.
-    # Nominal width is the widest non-ghost-dominated row (`non_ghosts >= ghosts`), capping
-    # horizontal absorption so runaway ghost loops cannot inflate `colspan`.
-    nominal_width = 0
-    for row in grid_rows:
-        ghosts = sum(1 for c in row if _is_empty_ghost(c))
-        if len(row) - ghosts >= ghosts:
-            nominal_width = max(nominal_width, len(row))
+def _claim_spans(grid, empty):
+    columns = _layout(grid, provisional=True)
+    nominal = last = 0
+    for r, row in enumerate(empty):
+        ghosts = sum(row)
+        if len(row) >= 2 * ghosts:
+            nominal = max(nominal, len(row))
+        if len(row) > ghosts:
+            last = r + 1
 
-    final_parents: list[tuple[int, int, int, int]] = []
-    for r_idx, c_idx, cs, rs in parents:
-        parent = grid[r_idx][c_idx]
-        if parent is None:
-            continue
-        has_dcs = parent.get("data-cs") is not None
-        has_drs = parent.get("data-rs") is not None
-
-        if has_dcs or not has_drs:
-            width_cap = (
-                min(nominal_width, max_cols)
-                if nominal_width > 0
-                else min(max_cols, c_idx + cs + PASS2_FALLBACK_EXTRA_COLS)
-            )
-            while c_idx + cs < width_cap and all(
-                not processed[r_idx + dr][c_idx + cs]
-                and _is_empty_ghost(grid[r_idx + dr][c_idx + cs])
-                for dr in range(rs)
-            ):
-                for dr in range(rs):
-                    processed[r_idx + dr][c_idx + cs] = True
-                cs += 1
-
-        if has_drs or not has_dcs:
-            while r_idx + rs < num_rows and all(
-                c_idx + dc < max_cols
-                and not processed[r_idx + rs][c_idx + dc]
-                and _is_empty_ghost(grid[r_idx + rs][c_idx + dc])
-                for dc in range(cs)
-            ):
-                for dc in range(cs):
-                    processed[r_idx + rs][c_idx + dc] = True
-                rs += 1
-
-        final_parents.append((r_idx, c_idx, cs, rs))
-
-    for r_idx, c_idx, cs, rs in final_parents:
-        parent = grid[r_idx][c_idx]
-        if parent is None:
-            continue
-        if cs > 1:
-            parent["colspan"] = str(cs)
-        else:
-            parent.attrs.pop("colspan", None)
-        if rs > 1:
-            parent["rowspan"] = str(rs)
-        else:
-            parent.attrs.pop("rowspan", None)
-        _strip_ghost_attrs(parent)
-
-    # Pass 3: remove empty ghosts (preserve nonempty ghosts as plain cells), strip residual
-    # ghost attributes from all cells, and clamp HTML5 slot occupancy.
-    for tr in rows:
-        for cell in _direct_cells(tr):
-            if _is_empty_ghost(cell):
-                cell.extract()
+    # Reserve every horizontal claim before allowing vertical contention.
+    free = [row.copy() for row in empty]
+    parents = []
+    for r, row in enumerate(grid):
+        for c, cell in enumerate(row):
+            if cell.get("data-kind") != "parent":
                 continue
-            _strip_ghost_attrs(cell)
+            x = columns[r][c]
+            limit = min(1000, _declared(cell, "data-cs", len(row)), len(row) - c)
+            if nominal and len(row) > nominal:
+                limit = min(limit, min(nominal, 1000) - c)
+            width = 1
+            while (
+                width < limit
+                and empty[r][c + width]
+                and columns[r][c + width] == x + width
+            ):
+                free[r][c + width] = False
+                width += 1
+            parents.append((r, c, width))
 
-    _clamp_html5_occupancy(rows)
+    def extend_down(r, x, width, height, end):
+        while r + height < min(end, len(grid)) and height < 65534:
+            y = r + height
+            i = bisect_left(columns[y], x)
+            if (
+                i + width > len(grid[y])
+                or columns[y][i] != x
+                or columns[y][i + width - 1] != x + width - 1
+                or not all(free[y][i : i + width])
+            ):
+                break
+            free[y][i : i + width] = [False] * width
+            height += 1
+        return height
+
+    claims = []
+    for r, c, width in parents:
+        limit = _declared(grid[r][c], "data-rs", len(grid))
+        height = extend_down(r, columns[r][c], width, 1, r + limit)
+        claims.append((r, c, width, height))
+
+    # Absorb excess ghosts only along implicit or declared multi-slot axes.
+    for r, c, width, height in claims:
+        cell = grid[r][c]
+        x = columns[r][c]
+        implicit = "data-cs" not in cell.attrs and "data-rs" not in cell.attrs
+        if implicit or (_parse_span_attr(cell.get("data-cs")) or 0) > 1:
+            bound = min(1000, nominal or c + width + _EXTRA)
+            while c + width < bound:
+                strip = []
+                for y in range(r, r + height):
+                    i = bisect_left(columns[y], x + width)
+                    if (
+                        i == len(grid[y])
+                        or columns[y][i] != x + width
+                        or not free[y][i]
+                    ):
+                        break
+                    strip.append((y, i))
+                else:
+                    for y, i in strip:
+                        free[y][i] = False
+                    width += 1
+                    continue
+                break
+        if implicit or (_parse_span_attr(cell.get("data-rs")) or 0) > 1:
+            height = extend_down(r, x, width, height, max(last, r + height + _EXTRA))
+        _set_spans(cell, width, height)
+
+
+def _convert_table(table):
+    for rows in _row_groups(table):
+        grid = [[c for c in row.children if c.name in ("td", "th")] for row in rows]
+        if any(
+            c.attrs and any(k in c.attrs for k in _MARKERS) for row in grid for c in row
+        ):
+            empty = [[_is_empty_ghost(c) for c in row] for row in grid]
+            if any(c.get("data-kind") == "parent" for row in grid for c in row):
+                _claim_spans(grid, empty)
+            for r, row in enumerate(grid):
+                kept = []
+                for c, cell in enumerate(row):
+                    if empty[r][c]:
+                        continue
+                    if cell.get("data-kind") == "ghost":
+                        _set_spans(cell, 1, 1)
+                    kept.append(cell)
+                if len(kept) != len(row):
+                    # Give BS4 the exact child index to avoid repeated linear searches.
+                    tr = rows[r]
+                    removed = {id(cell) for cell, drop in zip(row, empty[r]) if drop}
+                    for i in range(len(tr.contents) - 1, -1, -1):
+                        if id(tr.contents[i]) in removed:
+                            tr.contents[i].extract(_self_index=i)
+                    grid[r] = kept
+        _layout(grid)
+
+
+def _convert_fragment(fragment):
+    soup = BeautifulSoup(fragment, "html.parser")
+    for table in soup.find_all("table"):
+        _convert_table(table)
+    # A single descendant sweep also reaches malformed cells outside direct rows.
+    for cell in soup.find_all(["td", "th"]):
+        if not cell.attrs:
+            continue
+        for key in _MARKERS:
+            cell.attrs.pop(key, None)
+        row = cell.parent
+        group = row.parent
+        if row.name != "tr" or not (
+            group.name == "table"
+            or (
+                group.name in ("thead", "tbody", "tfoot")
+                and group.parent.name == "table"
+            )
+        ):
+            _set_spans(cell, 1, 1)
+    return str(soup)
 
 
 def convert_merged_cells(html: str) -> str:
-    """Turn parent/ghost merged cells into HTML5-valid `colspan`/`rowspan` tables.
-
-    Args:
-        html: HTML string with parent/ghost cells and `data-cs`/`data-rs` attributes.
-
-    Returns:
-        Modified HTML with HTML5-valid `colspan`/`rowspan` attributes and no residual
-        `data-kind`/`data-cs`/`data-rs` attributes.
-    """
-    soup = BeautifulSoup(html, "html.parser")
-    for table in soup.find_all("table"):
-        if table.parent is None:
-            continue
-        _convert_table(table)
-    return str(soup)
+    """Normalize outer table fragments while preserving surrounding markup."""
+    if "<table" not in html.lower():
+        return html
+    parts = []
+    depth = cursor = 0
+    for match in re.finditer(r"</?table(?=[\s/>])[^>]*>", html, re.I):
+        if match[0].startswith("</"):
+            if not depth:
+                continue
+            depth -= 1
+        else:
+            if not depth:
+                parts.append(html[cursor : match.start()])
+                start = match.start()
+            if not match[0].endswith("/>"):
+                depth += 1
+        if not depth:
+            cursor = match.end()
+            parts.append(_convert_fragment(html[start:cursor]))
+    parts.append(_convert_fragment(html[start:]) if depth else html[cursor:])
+    return "".join(parts)

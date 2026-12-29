@@ -1,5 +1,8 @@
 """Unit tests for `surya.inference.merged_cells.convert_merged_cells` (no GPU required)."""
 
+import random
+import time
+
 from bs4 import BeautifulSoup
 
 from surya.inference.merged_cells import convert_merged_cells
@@ -9,25 +12,38 @@ from surya.inference.parsers import clean_block_html
 def _assert_valid_html5_tables(html: str) -> None:
     """Assert zero HTML5 slot overlaps, zero out-of-bounds rowspans, and zero residual ghost attrs."""
     soup = BeautifulSoup(html, "html.parser")
+    assert not soup.select(
+        "td[data-kind],th[data-kind],td[data-cs],th[data-cs],td[data-rs],th[data-rs]"
+    )
+    groups = []
     for table in soup.find_all("table"):
-        rows = [tr for tr in table.find_all("tr") if tr.find_parent("table") is table]
+        direct = []
+        for child in table.find_all(recursive=False):
+            if child.name == "tr":
+                if not direct:
+                    groups.append(direct)
+                direct.append(child)
+            else:
+                direct = []
+                if child.name in ("thead", "tbody", "tfoot"):
+                    groups.append(child.find_all("tr", recursive=False))
+    for rows in groups:
         num_rows = len(rows)
         occ: list[list[bool]] = [[] for _ in range(num_rows)]
 
         for r_idx, tr in enumerate(rows):
             col = 0
             for cell in tr.find_all(["td", "th"], recursive=False):
-                for attr in ("data-kind", "data-cs", "data-rs"):
-                    assert attr not in cell.attrs, (
-                        f"residual {attr} in output table: {html}"
-                    )
+                for attr, limit in (("colspan", 1000), ("rowspan", 65534)):
+                    if attr in cell.attrs:
+                        raw = cell[attr]
+                        assert str(int(raw)) == raw and 2 <= int(raw) <= limit
 
                 while col < len(occ[r_idx]) and occ[r_idx][col]:
                     col += 1
 
-                cs = max(1, int(cell.get("colspan", 1)))
-                raw_rs = int(cell.get("rowspan", 1))
-                rs = num_rows - r_idx if raw_rs == 0 else max(1, raw_rs)
+                cs = int(cell.get("colspan", 1))
+                rs = int(cell.get("rowspan", 1))
                 assert r_idx + rs <= num_rows, (
                     f"out-of-bounds rowspan={rs} at row {r_idx}/{num_rows}: {html}"
                 )
@@ -368,9 +384,7 @@ def test_legacy_undeclared_malformed_and_compact_integration():
         "</tr></table>"
     )
     out_malformed = convert_merged_cells(malformed)
-    assert out_malformed == (
-        '<table><tr><td colspan="2">A</td><td colspan="2">B</td></tr></table>'
-    )
+    assert out_malformed == ('<table><tr><td colspan="2">A</td><td>B</td></tr></table>')
     _assert_valid_html5_tables(out_malformed)
 
     # Compact HTML with omitted closing tags routed through `clean_block_html`:
@@ -390,3 +404,134 @@ def test_legacy_undeclared_malformed_and_compact_integration():
     ]
     assert rows == [[("a", 1, 1), ("B", 1, 2)], [("c", 1, 1)], [("Total", 2, 1)]]
     _assert_valid_html5_tables(out_compact)
+
+
+_GHOST = '<td data-kind="ghost"></td>'
+
+
+def test_group_boundaries_and_zero():
+    rows = '<tr><td rowspan="0">a</td></tr><tr><td rowspan="9">b</td></tr>'
+    html = (
+        "<table>"
+        + rows
+        + "".join(f"<{g}>{rows}</{g}>" for g in ("thead", "tbody", "tbody", "tfoot"))
+        + rows
+        + "</table>"
+    )
+    output = convert_merged_cells(html)
+    assert output.count('rowspan="2"') == 6
+    _assert_valid_html5_tables(output)
+
+
+def test_plain_clamp_and_stray_markers():
+    html = '<TABLE><tr><td rowspan="4" data-rs="3">x</td><td colspan="abc"></td><td colspan="-3"></td><td colspan="99999"></td></tr></TABLE>'
+    assert (
+        clean_block_html(html)
+        == '<table><tr><td>x</td><td></td><td></td><td colspan="1000"></td></tr></table>'
+    )
+    assert (
+        clean_block_html('<table><tr><td rowspan="3"></td></tr></table>')
+        == "<table><tr><td></td></tr></table>"
+    )
+
+
+def test_explicit_single_axes_and_stale_spans():
+    for value in ("1", "0", "-5"):
+        html = f'<table><tr><td data-kind="parent" data-cs="{value}" data-rs="{value}" colspan="4" rowspan="3">a</td>{_GHOST}</tr><tr>{_GHOST}</tr></table>'
+        assert (
+            convert_merged_cells(html) == "<table><tr><td>a</td></tr><tr></tr></table>"
+        )
+
+
+def test_physical_columns_and_nested_content():
+    html = f'<table><tr><td colspan="2">x</td><td data-kind="parent" data-rs="2">y</td></tr><tr><td>a</td><td>b</td>{_GHOST}</tr></table>'
+    assert '<td rowspan="2">y' in convert_merged_cells(html)
+    html = '<table><tr><td data-kind="ghost" colspan="9"><table><tr><td data-rs="2"></td></tr></table></td></tr></table>'
+    assert (
+        convert_merged_cells(html)
+        == "<table><tr><td><table><tr><td></td></tr></table></td></tr></table>"
+    )
+    _assert_valid_html5_tables(
+        convert_merged_cells(
+            '<table><tr><td><td data-kind="parent" data-cs="2">x</table>'
+        )
+    )
+
+
+def test_ascii_span_saturation_and_vertical_limit():
+    for value, width in [("٢", 3), ("9" * 5000, 3)]:
+        html = f'<table><tr><td data-kind="parent" data-cs="{value}">a</td>{_GHOST * 2}</tr></table>'
+        assert f'colspan="{width}"' in convert_merged_cells(html)
+    html = (
+        '<table><tr><td data-kind="parent" data-rs="2">a</td></tr>'
+        + f"<tr>{_GHOST}</tr>" * 100
+        + "</table>"
+    )
+    assert 'rowspan="10"' in convert_merged_cells(html)
+
+
+def test_ragged_runaway():
+    normal = "<tr>" + "<td>x</td>" * 4 + "</tr>"
+    html = (
+        "<table>"
+        + normal * 500
+        + '<tr><td data-kind="parent" data-cs="99999">a</td>'
+        + _GHOST * 20000
+        + "</tr></table>"
+    )
+    start = time.perf_counter()
+    result = convert_merged_cells(html)
+    assert time.perf_counter() - start < 1.5
+    assert 'colspan="4"' in result
+
+
+def test_large_plain_clamp():
+    row = "<tr>" + '<td rowspan="0" colspan="1000"></td>' * 50 + "</tr>"
+    start = time.perf_counter()
+    result = convert_merged_cells("<table>" + row * 1000 + "</table>")
+    assert time.perf_counter() - start < 5
+    assert result.count('rowspan="1000"') == 50
+    assert result.count('colspan="1000"') == 50000
+
+
+def test_seeded_group_geometry():
+    rng = random.Random(607)
+
+    def cell():
+        kind = rng.choice(["parent", "ghost", "plain"])
+        key = rng.choice(
+            ["colspan", "rowspan"] if kind == "plain" else ["data-cs", "data-rs"]
+        )
+        value = rng.choice(["0", "1", "2", "3", "-1", "bad", "07"])
+        marker = "" if kind == "plain" else f' data-kind="{kind}"'
+        content = "" if kind == "ghost" else "x"
+        return f'<td{marker} {key}="{value}">{content}</td>'
+
+    for _ in range(500):
+        groups = []
+        for group in ("", "thead", "tbody", "tbody", "tfoot", ""):
+            rows = "".join(
+                "<tr>" + "".join(cell() for _ in range(rng.randrange(6))) + "</tr>"
+                for _ in range(rng.randrange(1, 5))
+            )
+            groups.append(f"<{group}>{rows}</{group}>" if group else rows)
+        result = convert_merged_cells("<table>" + "".join(groups) + "</table>")
+        _assert_valid_html5_tables(result)
+
+
+def test_table_only_conversion_and_visible_ghosts():
+    prefix = '<math>x < y</math><svg viewBox="0 0 1 1"><linearGradient/></svg>'
+    assert convert_merged_cells(prefix) == prefix
+    html = '<table><tr><td data-kind="ghost">&nbsp;</td><td data-kind="ghost">\u200b</td></tr></table>'
+    assert (
+        convert_merged_cells(prefix + html + prefix)
+        == prefix + "<table><tr><td>\u200b</td></tr></table>" + prefix
+    )
+
+
+def test_plain_rowspan_shifts_vertical_claim():
+    html = f'<table><tr><td rowspan="2">x</td><td data-kind="parent" data-rs="2">y</td></tr><tr>{_GHOST}</tr></table>'
+    assert (
+        convert_merged_cells(html)
+        == '<table><tr><td rowspan="2">x</td><td rowspan="2">y</td></tr><tr></tr></table>'
+    )

@@ -155,3 +155,27 @@ def test_omitted_tr_closers_with_explicit_cell_closers():
 
     out = clean_block_html("<table><tr><td>a</td><tr><td>b</td></table>")
     assert out.lower().count("<tr") == 2 and out.lower().count("</tr>") == 2
+
+
+def test_footer_closes_compact_cells():
+    from surya.inference.compact import decode
+
+    html = "<table><tbody><tr><td>x</tbody><tfoot><tr><td>y</tfoot></table>"
+    assert (
+        decode(html)
+        == "<table><tbody><tr><td>x</td></tr></tbody><tfoot><tr><td>y</td></tr></tfoot></table>"
+    )
+
+
+def test_table_page_preserves_truncation_and_foreign_markup():
+    table = '<div data-label="Table" data-bbox="0 0 10 10"><table><tr><td rowspan="9">a</td></tr></table></div>'
+    text = '<div data-label="Text" data-bbox="0 10 10 20">'
+    markup = '<math>x < y</math><svg viewBox="0 0 1 1"><linearGradient/></svg>'
+    blocks = parse_full_page_html(table + text + markup + "</div>")
+    assert blocks[1].html == markup
+    assert "rowspan" not in blocks[0].html
+    merged = table.replace('rowspan="9"', 'data-kind="parent"')
+    assert parse_full_page_html(merged + text + "<p><math>x +")[-1].truncated
+    assert parse_full_page_html(
+        '<|Table|><|0|><|0|><|1000|><|500|><table><tr><td data-kind="parent" data-cs="2">A<td data-kind="ghost"><tr><td>1<td>2'
+    )[-1].truncated
