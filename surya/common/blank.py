@@ -32,6 +32,14 @@ def _as_rgb_array(image: Image.Image) -> np.ndarray:
     return np.asarray(rgb)
 
 
+def _near_white_fraction(arr: np.ndarray, threshold: int) -> float:
+    # Compare one channel at a time to avoid a full H x W x 3 boolean array.
+    white = arr[..., 0] >= threshold
+    white &= arr[..., 1] >= threshold
+    white &= arr[..., 2] >= threshold
+    return float(white.mean())
+
+
 def near_white_fraction(
     image: Image.Image, white_threshold: int = BLANK_WHITE_THRESHOLD
 ) -> float:
@@ -39,7 +47,7 @@ def near_white_fraction(
     arr = _as_rgb_array(image)
     if arr.size == 0:
         return 0.0
-    return float(np.all(arr >= white_threshold, axis=-1).mean())
+    return _near_white_fraction(arr, white_threshold)
 
 
 def is_blank_region(
@@ -58,7 +66,7 @@ def is_blank_region(
     arr = _as_rgb_array(image)
     if arr.size == 0:
         return False
-    if np.all(arr >= white_threshold, axis=-1).mean() > blank_pixel_fraction:
+    if _near_white_fraction(arr, white_threshold) > blank_pixel_fraction:
         return True
     # Per-channel std — a uniform solid color (e.g., red banner with RGB=(200,50,50))
     # has each channel constant across pixels, but mixing channels inflates the
