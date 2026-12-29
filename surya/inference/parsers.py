@@ -218,7 +218,8 @@ def parse_full_page_html(text: str) -> List[ParsedFullPageBlock]:
             del tag["data-bbox"]
         for tag in div.find_all(attrs={"data-label": True}):
             del tag["data-label"]
-        inner = sanitize_ocr_html("".join(str(c) for c in div.contents).strip())
+        # Serialize text nodes as HTML too, so literal angle brackets stay escaped.
+        inner = sanitize_ocr_html(div.decode_contents().strip())
         out.append(
             ParsedFullPageBlock(
                 label=str(label),
