@@ -4,6 +4,7 @@ import re
 from bisect import bisect_left
 from collections import defaultdict
 from heapq import heappop, heappush
+from uuid import uuid4
 
 from bs4 import BeautifulSoup, Tag
 
@@ -259,6 +260,18 @@ def _convert_table(table):
 
 
 def _convert_fragment(fragment):
+    # html.parser would mangle LaTeX like "a<b" and SVG case inside <math>/<svg>.
+    # Swap them for opaque text tokens and restore the original markup after parsing.
+    foreign = []
+    marker = uuid4().hex
+
+    def protect(match):
+        foreign.append(match[0])
+        return f"{marker}{len(foreign) - 1}_"
+
+    fragment = re.sub(
+        r"<(math|svg)\b[^>]*>.*?</\1\s*>", protect, fragment, flags=re.I | re.S
+    )
     soup = BeautifulSoup(fragment, "html.parser")
     for table in soup.find_all("table"):
         _convert_table(table)
@@ -278,7 +291,10 @@ def _convert_fragment(fragment):
             )
         ):
             _set_spans(cell, 1, 1)
-    return str(soup)
+    out = str(soup)
+    if foreign:
+        out = re.sub(marker + r"(\d+)_", lambda m: foreign[int(m[1])], out)
+    return out
 
 
 def convert_merged_cells(html: str) -> str:
@@ -287,7 +303,9 @@ def convert_merged_cells(html: str) -> str:
         return html
     parts = []
     depth = cursor = 0
-    for match in re.finditer(r"</?table(?=[\s/>])[^>]*>", html, re.I):
+    # Blank out HTML comments so a commented "<!-- <table> -->" never opens a table.
+    masked = re.sub(r"<!--.*?-->", lambda m: " " * len(m[0]), html, flags=re.S)
+    for match in re.finditer(r"</?table(?=[\s/>])[^>]*>", masked, re.I):
         if match[0].startswith("</"):
             if not depth:
                 continue

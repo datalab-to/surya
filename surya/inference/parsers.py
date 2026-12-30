@@ -179,7 +179,7 @@ def html_looks_truncated(html: str) -> bool:
 def parse_full_page_html(text: str) -> List[ParsedFullPageBlock]:
     """Parse output of HIGH_ACCURACY_BBOX_PROMPT — top-level <div data-bbox=...
     data-label=...>inner HTML</div> blocks. Returns one entry per top-level div."""
-    from bs4 import BeautifulSoup
+    from bs4 import BeautifulSoup, Comment
 
     cleaned = _strip_fences(text).strip()
     raw_partial_header = bool(_PARTIAL_COMPACT_HEADER_RE.search(cleaned))
@@ -188,10 +188,6 @@ def parse_full_page_html(text: str) -> List[ParsedFullPageBlock]:
 
         cleaned = _decode_compact(cleaned)
     truncated = raw_partial_header or html_looks_truncated(cleaned)
-    if "<table" in cleaned.lower():
-        from surya.inference.merged_cells import convert_merged_cells
-
-        cleaned = convert_merged_cells(cleaned)
     if not cleaned:
         return []
     # The model outputs a sequence of top-level divs (no surrounding root).
@@ -228,9 +224,17 @@ def parse_full_page_html(text: str) -> List[ParsedFullPageBlock]:
             del tag["data-bbox"]
         for tag in div.find_all(attrs={"data-label": True}):
             del tag["data-label"]
-        inner = "".join(str(c) for c in div.contents).strip()
+        # str() on a bs4 Comment drops its "<!--" delimiters, so rebuild them.
+        inner = "".join(
+            f"<!--{c}-->" if isinstance(c, Comment) else str(c) for c in div.contents
+        ).strip()
         if foreign:
             inner = re.sub(marker + r"(\d+)_", lambda m: foreign[int(m[1])], inner)
+        # Per block, so an unclosed <table> in one block cannot swallow the next block.
+        if "<table" in inner.lower():
+            from surya.inference.merged_cells import convert_merged_cells
+
+            inner = convert_merged_cells(inner)
         inner = sanitize_ocr_html(inner)
         out.append(
             ParsedFullPageBlock(

@@ -6,7 +6,7 @@ import time
 from bs4 import BeautifulSoup
 
 from surya.inference.merged_cells import convert_merged_cells
-from surya.inference.parsers import clean_block_html
+from surya.inference.parsers import clean_block_html, parse_full_page_html
 
 
 def _assert_valid_html5_tables(html: str) -> None:
@@ -535,3 +535,49 @@ def test_plain_rowspan_shifts_vertical_claim():
         convert_merged_cells(html)
         == '<table><tr><td rowspan="2">x</td><td rowspan="2">y</td></tr><tr></tr></table>'
     )
+
+
+def test_math_and_svg_inside_table_cells_are_preserved_verbatim():
+    assert (
+        clean_block_html("<table><tr><td><math>a<b</math></td></tr></table>")
+        == "<table><tr><td><math>a<b</math></td></tr></table>"
+    )
+    assert (
+        clean_block_html("<table><tr><td><math>p < 0.001</math></td></tr></table>")
+        == "<table><tr><td><math>p < 0.001</math></td></tr></table>"
+    )
+    svg = '<svg viewBox="0 0 1 1"><linearGradient/></svg>'
+    assert (
+        clean_block_html(f"<table><tr><td>{svg}</td></tr></table>")
+        == f"<table><tr><td>{svg}</td></tr></table>"
+    )
+
+
+def test_math_in_ghost_cell_still_counts_as_visible_content():
+    html = '<table><tr><td data-kind="ghost"><math>x</math></td><td>y</td></tr></table>'
+    out = convert_merged_cells(html)
+    assert "<math>x</math>" in out
+    assert out.count("<td") == 2
+
+
+def test_unclosed_table_does_not_swallow_later_full_page_blocks():
+    text = (
+        '<div data-label="Table" data-bbox="0 0 100 100"><table><tr><td>a</td></tr></div>'
+        '<div data-label="Text" data-bbox="0 100 100 200"><p>hello</p><math>x < y</math></div>'
+    )
+    blocks = parse_full_page_html(text)
+    assert [b.label for b in blocks] == ["Table", "Text"]
+    assert "<p>hello</p>" in blocks[1].html
+    assert "<math>x < y</math>" in blocks[1].html
+    assert "<table" not in blocks[1].html
+
+
+def test_commented_table_does_not_open_a_table():
+    text = (
+        '<div data-label="Text" data-bbox="0 0 100 50"><!-- <table> --><p>hi</p></div>'
+        '<div data-label="Text" data-bbox="0 50 100 100"><math>x < y</math></div>'
+    )
+    blocks = parse_full_page_html(text)
+    assert [b.label for b in blocks] == ["Text", "Text"]
+    assert blocks[0].html == "<!-- <table> --><p>hi</p>"
+    assert blocks[1].html == "<math>x < y</math>"
