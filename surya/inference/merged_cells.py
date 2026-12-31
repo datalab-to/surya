@@ -8,8 +8,14 @@ from uuid import uuid4
 
 from bs4 import BeautifulSoup, Tag
 
+_MAX_COLSPAN = 1000
+_MAX_ROWSPAN = 65534
 _MARKERS = ("data-cs", "data-rs", "data-kind")
 _EXTRA = 8
+_FOREIGN_RE = re.compile(r"<(math|svg)\b[^>]*>.*?</\1\s*>", re.I | re.S)
+_COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
+_TABLE_TAG_RE = re.compile(r"</?table(?=[\s/>])[^>]*>", re.I)
+_STRAY_CELL_TAG_RE = re.compile(r"<t[dh](?=[\s/>])[^>]*>", re.I)
 
 
 def _row_groups(table):
@@ -39,7 +45,7 @@ def _parse_span_attr(raw):
     if raw.startswith("-"):
         return 1
     digits = digits.lstrip("0") or "0"
-    return 65534 if len(digits) > 5 else min(int(digits), 65534)
+    return _MAX_ROWSPAN if len(digits) > 5 else min(int(digits), _MAX_ROWSPAN)
 
 
 def _declared(cell, key, inferred):
@@ -65,6 +71,27 @@ def _set_spans(cell, width, height):
             cell.attrs.pop(key, None)
         else:
             cell[key] = str(n)
+
+
+def _cell_spans(cell, remaining):
+    width = min(_parse_span_attr(cell.get("colspan")) or 1, _MAX_COLSPAN)
+    height = _parse_span_attr(cell.get("rowspan"))
+    height = min(remaining if height == 0 else height or 1, remaining, _MAX_ROWSPAN)
+    return width, height
+
+
+def _in_row_group(cell):
+    row = cell.parent
+    if row is None or row.name != "tr":
+        return False
+    group = row.parent
+    if group is None:
+        return False
+    return group.name == "table" or (
+        group.name in ("thead", "tbody", "tfoot")
+        and group.parent is not None
+        and group.parent.name == "table"
+    )
 
 
 class _Occupancy:
@@ -126,37 +153,37 @@ class _Occupancy:
 def _layout(grid, *, provisional=False):
     slots = _Occupancy()
     offsets = []
+    row_widths = []
     for r, row in enumerate(grid):
         slots.begin(r)
         columns = []
+        row_width = 0
         remaining = len(grid) - r
         for cell in row:
             width = height = 1
             if cell.attrs and not (
                 provisional and cell.get("data-kind") in ("parent", "ghost")
             ):
-                width = min(_parse_span_attr(cell.get("colspan")) or 1, 1000)
-                height = _parse_span_attr(cell.get("rowspan"))
-                height = min(
-                    remaining if height == 0 else height or 1, remaining, 65534
-                )
+                width, height = _cell_spans(cell, remaining)
             x, width = slots.place(r, width, height)
             if provisional:
                 columns.append(x)
+                row_width = max(row_width, x + width)
             elif cell.attrs:
                 _set_spans(cell, width, height)
         if provisional:
             offsets.append(columns)
-    return offsets
+            row_widths.append(row_width)
+    return (offsets, row_widths) if provisional else None
 
 
 def _claim_spans(grid, empty):
-    columns = _layout(grid, provisional=True)
+    columns, row_widths = _layout(grid, provisional=True)
     nominal = last = 0
     for r, row in enumerate(empty):
         ghosts = sum(row)
         if len(row) >= 2 * ghosts:
-            nominal = max(nominal, len(row))
+            nominal = max(nominal, row_widths[r])
         if len(row) > ghosts:
             last = r + 1
 
@@ -168,12 +195,13 @@ def _claim_spans(grid, empty):
             if cell.get("data-kind") != "parent":
                 continue
             x = columns[r][c]
-            limit = min(1000, _declared(cell, "data-cs", len(row)), len(row) - c)
-            if nominal and len(row) > nominal:
-                limit = min(limit, min(nominal, 1000) - c)
+            limit = min(_MAX_COLSPAN, _declared(cell, "data-cs", len(row)))
+            if nominal and row_widths[r] > nominal:
+                limit = min(limit, max(1, nominal - x))
             width = 1
             while (
                 width < limit
+                and c + width < len(row)
                 and empty[r][c + width]
                 and columns[r][c + width] == x + width
             ):
@@ -182,7 +210,7 @@ def _claim_spans(grid, empty):
             parents.append((r, c, width))
 
     def extend_down(r, x, width, height, end):
-        while r + height < min(end, len(grid)) and height < 65534:
+        while r + height < min(end, len(grid)) and height < _MAX_ROWSPAN:
             y = r + height
             i = bisect_left(columns[y], x)
             if (
@@ -198,7 +226,7 @@ def _claim_spans(grid, empty):
 
     claims = []
     for r, c, width in parents:
-        limit = _declared(grid[r][c], "data-rs", len(grid))
+        limit = min(_MAX_ROWSPAN, _declared(grid[r][c], "data-rs", len(grid)))
         height = extend_down(r, columns[r][c], width, 1, r + limit)
         claims.append((r, c, width, height))
 
@@ -208,8 +236,8 @@ def _claim_spans(grid, empty):
         x = columns[r][c]
         implicit = "data-cs" not in cell.attrs and "data-rs" not in cell.attrs
         if implicit or (_parse_span_attr(cell.get("data-cs")) or 0) > 1:
-            bound = min(1000, nominal or c + width + _EXTRA)
-            while c + width < bound:
+            width_cap = nominal or x + width + _EXTRA
+            while x + width < width_cap and width < _MAX_COLSPAN:
                 strip = []
                 for y in range(r, r + height):
                     i = bisect_left(columns[y], x + width)
@@ -259,19 +287,41 @@ def _convert_table(table):
         _layout(grid)
 
 
+def _clean_stray_cell(cell):
+    if "colspan" in cell.attrs or "rowspan" in cell.attrs:
+        if cell.get("data-kind") in ("parent", "ghost"):
+            _set_spans(cell, 1, 1)
+        else:
+            _set_spans(cell, *_cell_spans(cell, 1))
+    for key in _MARKERS:
+        cell.attrs.pop(key, None)
+
+
+def _clean_stray_open_tag(raw_tag):
+    soup = BeautifulSoup(raw_tag, "html.parser")
+    cell = soup.find(["td", "th"])
+    if cell is None or not cell.attrs:
+        return raw_tag
+    _clean_stray_cell(cell)
+    rendered = str(soup)
+    close = f"</{cell.name}>"
+    return rendered[: -len(close)] if rendered.endswith(close) else rendered
+
+
 def _convert_fragment(fragment):
     # html.parser would mangle LaTeX like "a<b" and SVG case inside <math>/<svg>.
     # Swap them for opaque text tokens and restore the original markup after parsing.
     foreign = []
-    marker = uuid4().hex
+    marker = ""
+    lower = fragment.lower()
+    if "<math" in lower or "<svg" in lower:
+        marker = uuid4().hex
 
-    def protect(match):
-        foreign.append(match[0])
-        return f"{marker}{len(foreign) - 1}_"
+        def protect(match):
+            foreign.append(match[0])
+            return f"{marker}{len(foreign) - 1}_"
 
-    fragment = re.sub(
-        r"<(math|svg)\b[^>]*>.*?</\1\s*>", protect, fragment, flags=re.I | re.S
-    )
+        fragment = _FOREIGN_RE.sub(protect, fragment)
     soup = BeautifulSoup(fragment, "html.parser")
     for table in soup.find_all("table"):
         _convert_table(table)
@@ -279,45 +329,64 @@ def _convert_fragment(fragment):
     for cell in soup.find_all(["td", "th"]):
         if not cell.attrs:
             continue
-        for key in _MARKERS:
-            cell.attrs.pop(key, None)
-        row = cell.parent
-        group = row.parent
-        if row.name != "tr" or not (
-            group.name == "table"
-            or (
-                group.name in ("thead", "tbody", "tfoot")
-                and group.parent.name == "table"
-            )
-        ):
-            _set_spans(cell, 1, 1)
+        if not _in_row_group(cell):
+            _clean_stray_cell(cell)
+        else:
+            for key in _MARKERS:
+                cell.attrs.pop(key, None)
     out = str(soup)
     if foreign:
         out = re.sub(marker + r"(\d+)_", lambda m: foreign[int(m[1])], out)
     return out
 
 
+def _convert_gap(segment, masked_segment):
+    if not _STRAY_CELL_TAG_RE.search(masked_segment):
+        return segment
+    parts = []
+    cursor = 0
+    for match in _STRAY_CELL_TAG_RE.finditer(masked_segment):
+        parts.append(segment[cursor : match.start()])
+        parts.append(_clean_stray_open_tag(segment[match.start() : match.end()]))
+        cursor = match.end()
+    parts.append(segment[cursor:])
+    return "".join(parts)
+
+
 def convert_merged_cells(html: str) -> str:
-    """Normalize outer table fragments while preserving surrounding markup."""
-    if "<table" not in html.lower():
+    """Normalize table fragments and stray cells while preserving surrounding markup."""
+    lower = html.lower()
+    if "<table" not in lower and "<td" not in lower and "<th" not in lower:
         return html
     parts = []
     depth = cursor = 0
-    # Blank out HTML comments so a commented "<!-- <table> -->" never opens a table.
-    masked = re.sub(r"<!--.*?-->", lambda m: " " * len(m[0]), html, flags=re.S)
-    for match in re.finditer(r"</?table(?=[\s/>])[^>]*>", masked, re.I):
+    # Blank out comments and foreign blocks so literal tags inside them never open tables.
+    masked = html
+    if "<!--" in masked:
+        masked = _COMMENT_RE.sub(lambda m: " " * len(m[0]), masked)
+    if "<math" in lower or "<svg" in lower:
+        masked = _FOREIGN_RE.sub(lambda m: " " * len(m[0]), masked)
+    for match in _TABLE_TAG_RE.finditer(masked):
         if match[0].startswith("</"):
             if not depth:
                 continue
             depth -= 1
         else:
             if not depth:
-                parts.append(html[cursor : match.start()])
+                parts.append(
+                    _convert_gap(
+                        html[cursor : match.start()],
+                        masked[cursor : match.start()],
+                    )
+                )
                 start = match.start()
             if not match[0].endswith("/>"):
                 depth += 1
         if not depth:
             cursor = match.end()
             parts.append(_convert_fragment(html[start:cursor]))
-    parts.append(_convert_fragment(html[start:]) if depth else html[cursor:])
+    if depth:
+        parts.append(_convert_fragment(html[start:]))
+    else:
+        parts.append(_convert_gap(html[cursor:], masked[cursor:]))
     return "".join(parts)

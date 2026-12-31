@@ -3,6 +3,7 @@
 import random
 import time
 
+import pytest
 from bs4 import BeautifulSoup
 
 from surya.inference.merged_cells import convert_merged_cells
@@ -581,3 +582,98 @@ def test_commented_table_does_not_open_a_table():
     assert [b.label for b in blocks] == ["Text", "Text"]
     assert blocks[0].html == "<!-- <table> --><p>hi</p>"
     assert blocks[1].html == "<math>x < y</math>"
+
+
+@pytest.mark.parametrize(
+    ("html", "expected"),
+    [
+        pytest.param(
+            '<table><tr><th colspan="4">Banner</th></tr>'
+            f'<tr><td data-kind="parent" data-cs="4">Section</td>{_GHOST * 3}</tr></table>',
+            '<table><tr><th colspan="4">Banner</th></tr>'
+            '<tr><td colspan="4">Section</td></tr></table>',
+            id="plain-colspan-banner-above-ghost-section",
+        ),
+        pytest.param(
+            '<table><tr><td rowspan="2">A</td><td rowspan="2">B</td><td>C</td><td>D</td></tr>'
+            f'<tr><td data-kind="parent" data-cs="500">Loop</td>{_GHOST * 499}</tr></table>',
+            '<table><tr><td rowspan="2">A</td><td rowspan="2">B</td><td>C</td><td>D</td></tr>'
+            '<tr><td colspan="2">Loop</td></tr></table>',
+            id="leading-rowspan-pass1-physical-cap",
+        ),
+        pytest.param(
+            '<table><tr><td rowspan="2">A</td><td rowspan="2">B</td><td>C</td><td>D</td></tr>'
+            f'<tr><td data-kind="parent" data-cs="2">Loop</td>{_GHOST * 20}</tr></table>',
+            '<table><tr><td rowspan="2">A</td><td rowspan="2">B</td><td>C</td><td>D</td></tr>'
+            '<tr><td colspan="2">Loop</td></tr></table>',
+            id="leading-rowspan-pass2-physical-cap",
+        ),
+    ],
+)
+def test_physical_nominal_width_and_caps(html, expected):
+    out = convert_merged_cells(html)
+    assert out == expected
+    _assert_valid_html5_tables(out)
+
+
+def test_multi_row_group_ghost_isolation_and_removal():
+    html = (
+        "<table>"
+        '<thead><tr><th data-kind="parent" data-cs="2">H</th><th data-kind="ghost"></th></tr>'
+        '<tr><th data-kind="parent" data-rs="3">Sub</th><th>B</th></tr></thead>'
+        f'<tbody><tr>{_GHOST}<td data-kind="parent" data-rs="2">G1</td></tr>'
+        f'<tr><td data-kind="parent" data-cs="2">S1</td>{_GHOST}</tr></tbody>'
+        f'<tbody><tr><td data-kind="parent" data-cs="2">G2</td>{_GHOST}</tr>'
+        f"<tr>{_GHOST}{_GHOST}</tr></tbody>"
+        "</table>"
+    )
+    out = convert_merged_cells(html)
+    assert out == (
+        "<table>"
+        '<thead><tr><th colspan="2">H</th></tr><tr><th>Sub</th><th>B</th></tr></thead>'
+        '<tbody><tr><td>G1</td></tr><tr><td colspan="2">S1</td></tr></tbody>'
+        '<tbody><tr><td colspan="2">G2</td></tr><tr></tr></tbody>'
+        "</table>"
+    )
+    _assert_valid_html5_tables(out)
+
+    many_groups = (
+        "<table>" + f"<tbody><tr>{_GHOST}{_GHOST}</tr></tbody>" * 2000 + "</table>"
+    )
+    out_many = convert_merged_cells(many_groups)
+    assert "data-kind" not in out_many
+    assert out_many.count("<tbody><tr></tr></tbody>") == 2000
+
+
+@pytest.mark.parametrize(
+    ("html", "expected"),
+    [
+        pytest.param("<table></table>", "<table></table>", id="empty-table"),
+        pytest.param(
+            "<table><tr></tr></table>",
+            "<table><tr></tr></table>",
+            id="empty-row",
+        ),
+        pytest.param(
+            '<div><td colspan="5" rowspan="3" data-kind="parent" data-cs="4">x</td>'
+            '<td data-kind="ghost"></td><td colspan="5" rowspan="3">y</td></div>',
+            '<div><td>x</td><td></td><td colspan="5">y</td></div>',
+            id="stray-cells-outside-table",
+        ),
+        pytest.param(
+            '<table><td colspan="5" rowspan="3">y</td></table>',
+            '<table><td colspan="5">y</td></table>',
+            id="stray-cell-direct-child-of-table",
+        ),
+        pytest.param(
+            '<div><td colspan="5" rowspan="3">a</td><table><tr><td>b</td></tr></table></div>',
+            '<div><td colspan="5">a</td><table><tr><td>b</td></tr></table></div>',
+            id="stray-cell-inside-div-wrapping-table",
+        ),
+    ],
+)
+def test_empty_tables_and_stray_cells(html, expected):
+    out = convert_merged_cells(html)
+    assert out == expected
+    _assert_valid_html5_tables(out)
+    assert clean_block_html(html) == expected

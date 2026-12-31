@@ -125,7 +125,7 @@ def clean_block_html(html: str) -> str:
         from surya.inference.compact import decode as _decode_compact
 
         cleaned = _decode_compact(cleaned)
-    if "<table" in cleaned.lower():
+    if any(tag in cleaned.lower() for tag in ("<table", "<td", "<th")):
         from surya.inference.merged_cells import convert_merged_cells
 
         cleaned = convert_merged_cells(cleaned)
@@ -231,7 +231,7 @@ def parse_full_page_html(text: str) -> List[ParsedFullPageBlock]:
         if foreign:
             inner = re.sub(marker + r"(\d+)_", lambda m: foreign[int(m[1])], inner)
         # Per block, so an unclosed <table> in one block cannot swallow the next block.
-        if "<table" in inner.lower():
+        if any(tag in inner.lower() for tag in ("<table", "<td", "<th")):
             from surya.inference.merged_cells import convert_merged_cells
 
             inner = convert_merged_cells(inner)
