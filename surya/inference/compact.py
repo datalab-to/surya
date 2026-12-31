@@ -68,7 +68,7 @@ _BOOLEAN_ATTRS = {"checked"}
 _VOID = {"br", "hr", "img", "input"}
 # Tags next to which a newline is formatting, not content.
 _BLOCK_TAGS = {
-    "div", "p", "table", "thead", "tbody", "tr", "td", "th", "ul", "ol", "li",
+    "div", "p", "table", "thead", "tbody", "tfoot", "tr", "td", "th", "ul", "ol", "li",
     "h1", "h2", "h3", "h4", "h5", "h6", "hr", "br", "caption", "comment",
 }  # fmt: skip
 _OPAQUE = {"pre", "code", "math"}  # text inside is kept byte for byte
@@ -213,10 +213,12 @@ def _next_is_header_or_end(items, j: int) -> bool:
 
 
 # What may follow a left-out end tag: exactly the places where decode() restores it.
+_ROW_END = {"tr", "/table", "/thead", "/tbody", "/tfoot", "thead", "tbody", "tfoot"}
+_CELL_END = _ROW_END | {"td", "th", "/tr"}
 _IMPLIES_END = {
-    "td": {"td", "th", "tr", "/tr", "/table", "/thead", "/tbody", "thead", "tbody"},
-    "th": {"td", "th", "tr", "/tr", "/table", "/thead", "/tbody", "thead", "tbody"},
-    "tr": {"tr", "/table", "/thead", "/tbody", "thead", "tbody"},
+    "td": _CELL_END,
+    "th": _CELL_END,
+    "tr": _ROW_END,
 }
 
 
@@ -395,15 +397,17 @@ def decode(text: str) -> str:
                 if stack and stack[-1] in ("td", "th"):
                     out.append(f"</{stack.pop()}>")
             elif name == "tr":
-                close_cells(("table", "thead", "tbody"))
-            elif name in ("thead", "tbody"):
+                close_cells(("table", "thead", "tbody", "tfoot"))
+            elif name in ("thead", "tbody", "tfoot"):
                 close_cells(("table",))
             out.append(g)
             if name not in _VOID and not selfclose:
                 stack.append(name)
             continue
-        if name in ("table", "thead", "tbody"):
-            close_cells(("table", "thead", "tbody") if name != "table" else ("table",))
+        if name in ("table", "thead", "tbody", "tfoot"):
+            close_cells(
+                ("table", "thead", "tbody", "tfoot") if name != "table" else ("table",)
+            )
         if name == "div" and in_block and stack == ["div"]:
             close_block()
             continue
